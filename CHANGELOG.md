@@ -7,6 +7,38 @@ the scheme in [VERSIONING.md](VERSIONING.md).
 Git history begins at 0.3.0 — versions 0.1.x–0.2.x were built before the
 repository existed and survive only as npm-registry history.
 
+## [0.21.1] - 2026-12-18
+
+### Fixed
+
+- **A 2xx response that is not JSON is no longer reported as an exposure.**
+  A service answering with a login page or web UI (HTTP 200 + `text/html`)
+  was counted as a credential-free exposure, could fail `--strict`, and
+  inflated `counts.noAuth`. Only a 2xx **JSON** response is now
+  `unauthenticated`; anything else is `responds`, with the reason recorded in
+  `probeReason`.
+- The agent hook no longer appends "Bind to 127.0.0.1 instead of a LAN
+  address" to services whose LAN visibility is by design (rapportd, AirPlay);
+  it says no action is needed instead.
+- `watch` labels a new LAN-visible listener that lanleak could not check as
+  `NEW LAN LISTENER`; only a credential-free answer is `NEW EXPOSURE`.
+- By-design macOS services are matched on the **process name**, so a user's
+  own `airplay-demo/server.py` is no longer mistaken for Apple's AirPlay.
+- Agent-tooling advice (OpenCode, Claude) now takes precedence over the
+  generic Node advice, so `node .../opencode/...` gets conditional advice
+  instead of a blanket "drop --host".
+- The legend no longer claims a LAN-visible service is reachable by "anyone
+  on the same network": a bind address says nothing about firewalls, VLANs,
+  or client isolation. The classification legend now also defines `unknown`,
+  which `classify()` can emit.
+- README probe table and SECURITY.md use the current vocabulary.
+
+### Changed (internal API)
+
+- `probeService()` now returns `{ state, reason }` instead of a bare state
+  string, so the reason can travel with the state into JSON, SARIF, and text
+  output.
+
 ## [0.21.0] - 2026-12-18
 
 ### Changed (breaking output detail)

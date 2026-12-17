@@ -216,18 +216,25 @@ The probe:
 
 Probe results:
 
-| Result      | Meaning                                                                                 |
-| ----------- | --------------------------------------------------------------------------------------- |
-| `ok`        | Service returned a 2xx response without credentials                                     |
-| `protected` | Service returned a redirect, 401, or 403                                                |
-| `refused`   | HTTP and HTTPS attempts could not establish a usable response                           |
-| `timeout`   | Probe timed out                                                                         |
-| `error`     | A response was received but did not match the recognized success or protection statuses |
-| `skipped`   | No probe path is configured for the service                                             |
+| Result            | Meaning                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| `unauthenticated` | Service returned a 2xx **JSON** response without credentials — the request went through                |
+| `auth-required`   | Service asked for credentials (401/403)                                                               |
+| `responds`        | Service answered, but authentication was not established (redirect, non-JSON 200, 404, 5xx, ...)      |
+| `unknown`         | No HTTP response (connection refused, TLS-only service, or timeout)                                  |
+| `skipped`         | No safe probe path is configured for the service — lanleak did **not** check it                        |
 
-An `ok` result is evidence that the tested endpoint answered without authentication through loopback.
+A 2xx response that is *not* JSON (a login page, a web UI) is reported as
+`responds`, not `unauthenticated`: lanleak will not call a service
+unauthenticated because it answered an HTML page.
 
-It is not a complete security assessment. A protected endpoint does not prove that every endpoint is protected, and a failed probe does not prove that a service is safe.
+An `unauthenticated` result is evidence that the tested endpoint served data
+without authentication through loopback.
+
+It is not a complete security assessment. An `auth-required` endpoint does not
+prove that every endpoint is protected, and a `responds`, `unknown`, or
+`skipped` probe does not prove that a service is safe — those states mean
+lanleak did not establish it.
 
 ### 5. Suggested fixes
 

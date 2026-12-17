@@ -13,7 +13,7 @@ import http from "node:http";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.21.0";
+export const VERSION = "0.21.1";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -228,17 +228,16 @@ const REMEDIATIONS = [
 ];
 
 // macOS services whose LAN visibility is their intended function. Binding
-// these to loopback breaks Continuity, AirPlay, or device discovery.
-const EXPECTED_LAN = [
-  {
-    match: "rapportd",
-    text: "macOS Continuity/hand-off — LAN visibility is normal; leave it unless you disable those features",
-  },
-  {
-    match: "airplay",
-    text: "AirPlay receiver — LAN visibility is normal; leave it unless you turn AirPlay off",
-  },
-];
+// these to loopback breaks Continuity, AirPlay, or device discovery. Matched
+// on the process name only, so "airplay-demo/server.py" is not AirPlay.
+const EXPECTED_LAN = {
+  rapportd:
+    "macOS Continuity/hand-off — LAN visibility is normal; leave it unless you disable those features",
+  airplay:
+    "AirPlay receiver — LAN visibility is normal; leave it unless you turn AirPlay off",
+  airplayreceiver:
+    "AirPlay receiver — LAN visibility is normal; leave it unless you turn AirPlay off",
+};
 
 // Agent and editor tooling: LAN access is sometimes deliberate (remote
 // control from a phone), so the advice stays conditional.
@@ -253,14 +252,25 @@ const CONDITIONAL = [
   },
 ];
 
+function processName(app) {
+  const first =
+    String(app || "")
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)[0] || "";
+  return (first.split("/").pop() || first).replace(/\.(exe|app)$/, "");
+}
+
 export function remediationFor(app, address) {
   const lower = (app || "").toLowerCase();
-  const expected = EXPECTED_LAN.find((r) => lower.includes(r.match));
-  if (expected) return { kind: "note", text: expected.text };
-  const known = REMEDIATIONS.find((r) => lower.includes(r.match));
-  if (known) return { kind: "fix", text: known.text };
+  const expected = EXPECTED_LAN[processName(app)];
+  if (expected) return { kind: "note", text: expected };
+  // Conditional advice wins over the generic rules: "node .../opencode/..."
+  // is agent tooling, not a generic Node server.
   const conditional = CONDITIONAL.find((r) => lower.includes(r.match));
   if (conditional) return { kind: "fix", text: conditional.text };
+  const known = REMEDIATIONS.find((r) => lower.includes(r.match));
+  if (known) return { kind: "fix", text: known.text };
   return {
     kind: "fix",
     text: `bind to 127.0.0.1 instead of <${address}> if LAN access is not intentional`,
@@ -271,22 +281,44 @@ export function remediationFor(app, address) {
 // never means "safe", and "skipped" never means "clean".
 export const PROBE_STATES = {
   unauthenticated:
-    "served a 2xx request with no credentials — the request went through",
+    "served a 2xx JSON response with no credentials — the request went through",
   "auth-required": "asked for credentials (401/403)",
   responds:
-    "answered the request, but authentication was not established (redirect, 404, 5xx, ...)",
+    "answered the request, but authentication was not established (redirect, non-JSON 200, 404, 5xx, ...)",
   unknown:
     "no HTTP response (connection refused, TLS-only service, or timeout)",
   skipped: "no safe probe was attempted — this service was not checked",
 };
 
-export function statusToProbe(status) {
+export function statusToProbe(status, contentType = "") {
   if (status === null || status === undefined) return "unknown";
-  if (status >= 200 && status < 300) return "unauthenticated";
+  if (status >= 200 && status < 300) {
+    // A 2xx that is not JSON is usually a login page or a UI, not an API
+    // answer — it does not establish that data was served without
+    // credentials. Counting it as an exposure would be a false positive.
+    if (
+      !String(contentType || "")
+        .toLowerCase()
+        .includes("json")
+    )
+      return "responds";
+    return "unauthenticated";
+  }
   if (status === 401 || status === 403) return "auth-required";
   // Any other HTTP answer proves the service responds but says nothing about
   // authentication — a redirect to a login page lands here too.
   return "responds";
+}
+
+function probeReasonFor(state, status, contentType) {
+  if (state !== "responds") return null;
+  const ct = String(contentType || "").toLowerCase();
+  if (status >= 200 && status < 300) {
+    return ct
+      ? `answered ${status} with ${ct} — not an API answer, so credentials were not established (a login page lands here)`
+      : `answered ${status} without a content type — what was served is unknown, so credentials were not established`;
+  }
+  return `answered ${status} — authentication was not established`;
 }
 
 export function probeHostFor(address) {
@@ -322,10 +354,11 @@ async function probeOnce(scheme, port, path, host) {
         redirect: "manual",
       },
     );
-    const state = statusToProbe(res.status);
+    const contentType = res.headers.get("content-type") || "";
+    const state = statusToProbe(res.status, contentType);
     // Headers answered the question; don't download bodies, free the socket.
     res.body?.cancel().catch(() => {});
-    return state;
+    return { state, reason: probeReasonFor(state, res.status, contentType) };
   } finally {
     clearTimeout(timer);
   }
@@ -335,13 +368,25 @@ export async function probeService(port, path, host = "127.0.0.1") {
   try {
     return await probeOnce("http", port, path, host);
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") return "unknown";
+    if (err instanceof Error && err.name === "AbortError")
+      return {
+        state: "unknown",
+        reason: "no HTTP response (probe timed out after 1.2s)",
+      };
     // A TLS-only service resets/closes an HTTP probe connection. Retry once
     // over HTTPS before reporting the port as unreachable.
     try {
       return await probeOnce("https", port, path, host);
-    } catch {
-      return "unknown";
+    } catch (err2) {
+      if (err2 instanceof Error && err2.name === "AbortError")
+        return {
+          state: "unknown",
+          reason: "no HTTP response (probe timed out after 1.2s)",
+        };
+      return {
+        state: "unknown",
+        reason: "no HTTP response (connection refused or TLS-only service)",
+      };
     }
   }
 }
@@ -423,6 +468,14 @@ export function isShellToolName(toolName) {
   );
 }
 
+// Only a credential-free answer is an exposure. A LAN-visible listener we
+// could not check is a listener, not a proven leak.
+export function exposureLabel(entry) {
+  return entry.probe === "unauthenticated"
+    ? "NEW EXPOSURE"
+    : "NEW LAN LISTENER";
+}
+
 export function hookDecision(prev, current) {
   const fresh = diffNewExposures(prev, current);
   if (fresh.length === 0) return { blocked: false, fresh };
@@ -430,13 +483,19 @@ export function hookDecision(prev, current) {
     const r = remediationFor(e.app, e.address);
     return `${e.app} ${e.address}:${e.port} (probe: ${e.probe}) — ${r.kind}: ${r.text}`;
   });
+  // A by-design LAN service must not be told to bind loopback.
+  const needsFix = fresh.some(
+    (e) => remediationFor(e.app, e.address).kind === "fix",
+  );
   return {
     blocked: true,
     fresh,
     reason:
       `lanleak: this tool call opened ${fresh.length} new LAN-visible ` +
       `listener(s): ${lines.join("; ")}. ` +
-      `Bind to 127.0.0.1 instead of a LAN address, or add authentication.`,
+      (needsFix
+        ? "Bind to 127.0.0.1 instead of a LAN address, or add authentication."
+        : "No action needed for services whose LAN visibility is by design — unless you disable that feature."),
   };
 }
 
@@ -523,10 +582,10 @@ export function renderText(entries, firewall = "unknown", policy = null) {
     `  ${entries.length} listeners | ${lan.length} LAN-visible | ${lanNoAuth} LAN-visible with no auth`,
   );
   lines.push(
-    "  loopback-only = reachable only from this machine | lan-visible = reachable by anyone on the same network",
+    "  loopback-only = bound to loopback, reachable only from this machine | lan-visible = bound beyond loopback, reachable from the network unless a firewall, VLAN, or client isolation blocks it",
   );
   lines.push(
-    "  probe states: unauthenticated = served a 2xx with no credentials; auth-required = demanded 401/403; responds = answered, auth not established; unknown = no HTTP response; skipped = no safe probe",
+    "  probe states: unauthenticated = served a 2xx JSON response with no credentials; auth-required = demanded 401/403; responds = answered, auth not established; unknown = no HTTP response; skipped = no safe probe",
   );
   const printedAdvice = new Set();
   for (const e of lan) {
@@ -577,8 +636,11 @@ export function renderJson(
       firewall,
       legend: {
         classification: {
-          "loopback-only": "reachable only from this machine",
-          "lan-visible": "reachable by anyone on the same network",
+          "loopback-only":
+            "bound to loopback — reachable only from this machine",
+          "lan-visible":
+            "bound beyond loopback — reachable from the network unless a firewall, VLAN, or client isolation blocks it",
+          unknown: "the bind address could not be classified",
         },
         probe: PROBE_STATES,
       },
@@ -1182,18 +1244,16 @@ export async function audit(opts = {}) {
     listeners.map(async (l) => {
       const { app, probe } = fingerprint(l.command, l.port);
       const probeHost = probe ? probeHostFor(l.address) : null;
-      const state =
+      const probeResult =
         probe && probeHost
           ? await probeService(l.port, probe, probeHost)
-          : "skipped";
-      const probeReason =
-        state === "skipped"
-          ? probe
-            ? "no local address to probe (IPv6 zone id)"
-            : `no known probe path for ${app}`
-          : state === "unknown"
-            ? PROBE_STATES.unknown
-            : null;
+          : null;
+      const state = probeResult ? probeResult.state : "skipped";
+      const probeReason = probeResult
+        ? probeResult.reason
+        : probe
+          ? "no local address to probe (IPv6 zone id)"
+          : `no known probe path for ${app}`;
       const hostCheck =
         opts.checkHostHeader &&
         probe &&
@@ -1781,8 +1841,12 @@ export async function main(argv = process.argv.slice(2)) {
             checkHostHeader,
           });
           for (const e of diffNewExposures(prev, cur)) {
+            // Only a credential-free answer is an exposure; a LAN-visible
+            // listener we could not check is a listener, not a proven leak.
+            const label = exposureLabel(e);
+            const r = remediationFor(e.app, e.address);
             console.log(
-              `NEW EXPOSURE: ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} — ${remediationFor(e.app, e.address).kind}: ${remediationFor(e.app, e.address).text}`,
+              `${label}: ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} — ${r.kind}: ${r.text}`,
             );
           }
           prev = cur;

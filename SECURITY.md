@@ -20,7 +20,10 @@ listening ports, probes your own loopback services, and prints fixes. It
 never scans other hosts, never authenticates against services, and has no
 telemetry.
 
-A `LAN-visible, probe: ok` finding means the service answered a
-credential-free loopback probe. It does **not** prove remote reachability or
-exploitability from another device. See "What it does NOT do" in the README
-for the full boundary list.
+A `LAN-visible, probe: unauthenticated` finding means the service answered a
+credential-free loopback probe with a 2xx JSON response. It does **not** prove
+remote reachability or exploitability from another device — a firewall, VLAN,
+or client isolation may still block it. A probe in any other state
+(`auth-required`, `responds`, `unknown`, `skipped`) establishes no exposure
+and no safety. See "What it does NOT do" in the README for the full boundary
+list.
