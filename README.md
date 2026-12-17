@@ -14,15 +14,41 @@ Especially useful if you run Ollama, LM Studio, ComfyUI, Jupyter, Docker, databa
 $ npx -y lanleak
 
 # lanleak — what your laptop is serving
-  ollama  *:11434       [lan-visible]   probe: ok         pid 1234
-  lm studio 127.0.0.1:1234 [loopback-only] probe: ok      pid 2345
-  jupyter  0.0.0.0:8888 [lan-visible]   probe: protected  pid 3456
+  ollama  *:11434       [lan-visible]   probe: unauthenticated  pid 1234
+  lm studio 127.0.0.1:1234 [loopback-only] probe: unauthenticated  pid 2345
+  jupyter  0.0.0.0:8888 [lan-visible]   probe: auth-required   pid 3456
   postgres 127.0.0.1:5432 [loopback-only] probe: skipped  pid 4567
 
   4 listeners | 2 LAN-visible | 1 LAN-visible with no auth
-  fix: OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)
-  fix: jupyter lab --ip=127.0.0.1 --no-browser
+  loopback-only = reachable only from this machine | lan-visible = reachable by anyone on the same network
+  probe states: unauthenticated = served a 2xx with no credentials; auth-required = demanded 401/403; responds = answered, auth not established; unknown = no HTTP response; skipped = no safe probe
+  fix: ollama — set OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)
+  fix: jupyter — jupyter lab --ip=127.0.0.1 --no-browser
 ```
+
+### What lanleak did and did not establish
+
+lanleak never rounds "we did not check" down to "safe". Every row carries one
+explicit probe state:
+
+| State | What lanleak established |
+|---|---|
+| `unauthenticated` | the service served a 2xx request with **no credentials** — the request went through |
+| `auth-required` | the service asked for credentials (401/403) |
+| `responds` | the service answered, but authentication was not established (redirect, 404, 5xx, ...) |
+| `unknown` | no HTTP response (connection refused, TLS-only service, or timeout) |
+| `skipped` | no safe probe was available for this service — lanleak did **not** check it |
+
+A `skipped`, `unknown`, or `responds` probe is never counted as an exposure,
+and never as a clean bill of health either. `--strict` fails only on a
+**proven** exposure: a LAN-visible listener in state `unauthenticated`.
+
+Remediation is service-specific. `fix:` lines name the service and the command
+to run; `note:` lines flag services whose LAN visibility is their intended
+function (macOS Continuity, AirPlay) — binding those to loopback would break
+features you probably want. Unknown services get conditional advice
+("bind to 127.0.0.1 if LAN access is not intentional") instead of a blind
+command.
 
 Illustrative output. Listener counts, process names, PIDs, and probe results depend on your machine.
 
@@ -334,7 +360,7 @@ Example decision:
 ```json
 {
   "decision": "block",
-  "reason": "lanleak: this tool call opened 1 new LAN-visible listener(s): ollama 0.0.0.0:11434 (probe: ok) — fix: OLLAMA_HOST=127.0.0.1. Bind to 127.0.0.1 instead of a LAN address, or add authentication."
+  "reason": "lanleak: this tool call opened 1 new LAN-visible listener(s): ollama 0.0.0.0:11434 (probe: unauthenticated) — fix: set OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...). Bind to 127.0.0.1 instead of a LAN address, or add authentication."
 }
 ```
 
@@ -421,9 +447,9 @@ lanleak diff before.json --strict
 lanleak --ignore ignored.txt --json
 ```
 
-`--strict` sets the process exit code to 1 when the current audit contains a LAN-visible listener with probe result `ok`.
+`--strict` sets the process exit code to 1 when the current audit contains a LAN-visible listener in probe state `unauthenticated` — a proven no-auth exposure. Unchecked services (`skipped`, `unknown`) never fail the gate.
 
-For diff, `--strict` sets exit code 1 when at least one newly added listener has probe result `ok`.
+For diff, `--strict` sets exit code 1 when at least one newly added listener is in probe state `unauthenticated`.
 
 ## JSON output
 
@@ -463,6 +489,19 @@ Example structure:
 {
   "version": "0.16.0",
   "firewall": "unknown",
+  "legend": {
+    "classification": {
+      "loopback-only": "reachable only from this machine",
+      "lan-visible": "reachable by anyone on the same network"
+    },
+    "probe": {
+      "unauthenticated": "served a 2xx request with no credentials — the request went through",
+      "auth-required": "asked for credentials (401/403)",
+      "responds": "answered the request, but authentication was not established (redirect, 404, 5xx, ...)",
+      "unknown": "no HTTP response (connection refused, TLS-only service, or timeout)",
+      "skipped": "no safe probe was attempted — this service was not checked"
+    }
+  },
   "listeners": [
     {
       "app": "ollama",
@@ -471,7 +510,11 @@ Example structure:
       "pid": "1234",
       "command": "ollama",
       "classification": "lan-visible",
-      "probe": "ok"
+      "probe": "unauthenticated",
+      "remediation": {
+        "kind": "fix",
+        "text": "set OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)"
+      }
     }
   ],
   "counts": {
@@ -545,7 +588,7 @@ Example:
 ```text
 # lanleak watch — baseline: 12 listeners, 2 LAN-visible. Watching every 5s for new LAN-visible listeners. Ctrl+C to stop.
 
-NEW EXPOSURE: ollama 0.0.0.0:11434 [lan-visible] probe: ok — fix: OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)
+NEW EXPOSURE: ollama 0.0.0.0:11434 [lan-visible] probe: unauthenticated — fix: set OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)
 ```
 
 Stop with:
@@ -637,7 +680,7 @@ Example text structure:
 ```text
 # lanleak diff — vs snapshot
   ADDED (1):
-    + ollama 0.0.0.0:11434 [lan-visible] probe: ok pid 1234 — fix: ...
+    + ollama 0.0.0.0:11434 [lan-visible] probe: unauthenticated pid 1234 — fix: ...
 
   REMOVED (0):
     (none)

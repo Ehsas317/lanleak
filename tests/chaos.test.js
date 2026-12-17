@@ -271,7 +271,7 @@ function randomEntry(rng) {
     pid: pick(["", "0", "123", "abc"]),
     command: pick(["ollama", "", "vite", "weird cmd"]),
     classification: pick(["loopback-only", "lan-visible", "unknown"]),
-    probe: pick(["ok", "protected", "refused", "timeout", "skipped", "error"]),
+    probe: pick(["unauthenticated", "auth-required", "responds", "unknown", "skipped"]),
   };
 }
 

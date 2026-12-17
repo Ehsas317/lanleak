@@ -27,12 +27,15 @@ answers with no password, and the one-line fix for each finding.
 
 - `classification: "loopback-only"` — safe default; only this machine.
 - `classification: "lan-visible"` — reachable by anyone on the same network.
-- `probe: "ok"` + LAN-visible = **answers with no authentication**: fix now.
+- `probe: "unauthenticated"` + LAN-visible = **answers with no authentication**: fix now.
+- `probe: "auth-required"` = the service demanded credentials (401/403).
+- `probe: "responds"` / `"unknown"` / `"skipped"` = lanleak did **not** establish
+  exposure *or* safety. Never read these as a clean result; say "not checked".
   The printed `fix:` line is the remediation; apply its spirit (bind
   `127.0.0.1`, drop `--host`/`--listen`, `docker -p 127.0.0.1:h:c`).
 - `counts.noAuth` counts only LAN-visible no-auth services; loopback
   services answering locally are normal and not counted there.
-- Re-run after fixing. Done when no LAN-visible row has `probe: "ok"`
+- Re-run after fixing. Done when no LAN-visible row has `probe: "unauthenticated"`
   (or the user has accepted the exposure explicitly).
 
 ## Rules

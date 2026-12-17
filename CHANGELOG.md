@@ -7,6 +7,37 @@ the scheme in [VERSIONING.md](VERSIONING.md).
 Git history begins at 0.3.0 — versions 0.1.x–0.2.x were built before the
 repository existed and survive only as npm-registry history.
 
+## [0.21.0] - 2026-12-18
+
+### Changed (breaking output detail)
+
+- **Probe states are now explicit.** `probe` values changed:
+  `ok` → `unauthenticated`, `protected` → `auth-required`, `error`/`timeout`/
+  `refused` → `responds` (answered, auth not established) or `unknown` (no
+  HTTP response). `skipped` is unchanged but now always carries a
+  `probeReason` saying what lanleak did not establish. A skipped or unknown
+  probe is never counted as an exposure — and never as a clean result either.
+  `--strict` still fails only on a **proven** exposure (`unauthenticated` on a
+  LAN-visible listener).
+- Text output now prints a one-line legend for the classification and probe
+  vocabulary, so a non-networker can read the report without a glossary.
+- Prometheus `lanleak_listener_info` carries the same `probe` label values, so
+  dashboards keyed on `probe="ok"` must switch to `probe="unauthenticated"`.
+
+### Added
+
+- **Service-specific remediation registry.** Advice is now keyed to the
+  detected service: `fix:` lines name the service and the command to run,
+  `note:` lines flag services whose LAN visibility is their intended function
+  (macOS Continuity/rapportd, AirPlay) instead of telling the user to bind
+  them to loopback, and unknown services get conditional advice ("bind to
+  127.0.0.1 if LAN access is not intentional"). Repeated identical advice is
+  printed once per service.
+- JSON output gained a `legend` object (classification + probe definitions),
+  a per-listener `remediation` object (`kind` + `text`) for LAN-visible
+  listeners, and `probeReason` for unchecked services. SARIF results carry the
+  same remediation text and probe reason.
+
 ## [0.20.1] - 2026-12-17
 
 ### Fixed

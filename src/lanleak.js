@@ -13,7 +13,7 @@ import http from "node:http";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.20.1";
+export const VERSION = "0.21.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -165,46 +165,128 @@ export function fingerprint(command, port) {
   return appFor(command, port);
 }
 
-function fixFor(app, address) {
+// Remediation registry. Advice is service-specific where lanleak knows the
+// service, deliberately conditional where LAN access may be intended, and it
+// never tells the user to bind a by-design LAN service to loopback.
+const REMEDIATIONS = [
+  {
+    match: "ollama",
+    text: "set OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)",
+  },
+  {
+    match: "docker",
+    text: "bind Docker ports with -p 127.0.0.1:<hostport>:<contport> instead of -p <port>:<port>",
+  },
+  { match: "jupyter", text: "jupyter lab --ip=127.0.0.1 --no-browser" },
+  {
+    match: "comfyui",
+    text: "drop --listen (ComfyUI binds 127.0.0.1 by default)",
+  },
+  {
+    match: "lm studio",
+    text: "set LM Studio's server host to 127.0.0.1 (Preferences → Server)",
+  },
+  {
+    match: "lmstudio",
+    text: "set LM Studio's server host to 127.0.0.1 (Preferences → Server)",
+  },
+  {
+    match: "open webui",
+    text: "docker run -p 127.0.0.1:3000:8080 ... (bind the published port to loopback)",
+  },
+  {
+    match: "open-webui",
+    text: "docker run -p 127.0.0.1:3000:8080 ... (bind the published port to loopback)",
+  },
+  {
+    match: "openwebui",
+    text: "docker run -p 127.0.0.1:3000:8080 ... (bind the published port to loopback)",
+  },
+  {
+    match: "mcp",
+    text: "run the MCP server bound to 127.0.0.1 — never 0.0.0.0 without auth",
+  },
+  { match: "llama", text: "start llama-server with --host 127.0.0.1" },
+  {
+    match: "postgres",
+    text: "bind to loopback, e.g. docker -p 127.0.0.1:<port>:<port> (databases must never be LAN-visible without auth)",
+  },
+  {
+    match: "mysql",
+    text: "bind to loopback, e.g. docker -p 127.0.0.1:<port>:<port> (databases must never be LAN-visible without auth)",
+  },
+  {
+    match: "redis",
+    text: "bind to loopback, e.g. docker -p 127.0.0.1:<port>:<port> (databases must never be LAN-visible without auth)",
+  },
+  {
+    match: "node",
+    text: "drop --host 0.0.0.0 or run with --host 127.0.0.1",
+  },
+  { match: "vite", text: "drop --host 0.0.0.0 or run with --host 127.0.0.1" },
+  { match: "next", text: "drop --host 0.0.0.0 or run with --host 127.0.0.1" },
+];
+
+// macOS services whose LAN visibility is their intended function. Binding
+// these to loopback breaks Continuity, AirPlay, or device discovery.
+const EXPECTED_LAN = [
+  {
+    match: "rapportd",
+    text: "macOS Continuity/hand-off — LAN visibility is normal; leave it unless you disable those features",
+  },
+  {
+    match: "airplay",
+    text: "AirPlay receiver — LAN visibility is normal; leave it unless you turn AirPlay off",
+  },
+];
+
+// Agent and editor tooling: LAN access is sometimes deliberate (remote
+// control from a phone), so the advice stays conditional.
+const CONDITIONAL = [
+  {
+    match: "opencode",
+    text: "LAN access may be intentional (remote control) — if it is not, bind to 127.0.0.1; if it is, keep it but require authentication",
+  },
+  {
+    match: "claude",
+    text: "LAN access may be intentional (remote control) — if it is not, bind to 127.0.0.1; if it is, keep it but require authentication",
+  },
+];
+
+export function remediationFor(app, address) {
   const lower = (app || "").toLowerCase();
-  if (lower.includes("ollama"))
-    return "OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)";
-  if (lower.includes("docker"))
-    return "bind Docker ports with -p 127.0.0.1:<hostport>:<contport> instead of -p <port>:<port>";
-  if (lower.includes("jupyter"))
-    return "jupyter lab --ip=127.0.0.1 --no-browser";
-  if (lower.includes("comfyui"))
-    return "drop --listen (ComfyUI binds 127.0.0.1 by default)";
-  if (lower.includes("lm studio"))
-    return "set LM Studio's server host to 127.0.0.1 (Preferences → Server)";
-  if (lower.includes("open webui"))
-    return "docker run -p 127.0.0.1:3000:8080 ... (bind the published port to loopback)";
-  if (lower.includes("mcp"))
-    return "run the MCP server bound to 127.0.0.1 — never 0.0.0.0 without auth";
-  if (lower.includes("llama"))
-    return "start llama-server with --host 127.0.0.1";
-  if (
-    lower.includes("postgres") ||
-    lower.includes("mysql") ||
-    lower.includes("redis")
-  )
-    return "bind to loopback, e.g. docker -p 127.0.0.1:<port>:<port> (databases must never be LAN-visible without auth)";
-  if (
-    lower.includes("node") ||
-    lower.includes("vite") ||
-    lower.includes("next")
-  )
-    return "drop --host 0.0.0.0 or run with --host 127.0.0.1";
-  return `bind to 127.0.0.1 instead of <${address}>`;
+  const expected = EXPECTED_LAN.find((r) => lower.includes(r.match));
+  if (expected) return { kind: "note", text: expected.text };
+  const known = REMEDIATIONS.find((r) => lower.includes(r.match));
+  if (known) return { kind: "fix", text: known.text };
+  const conditional = CONDITIONAL.find((r) => lower.includes(r.match));
+  if (conditional) return { kind: "fix", text: conditional.text };
+  return {
+    kind: "fix",
+    text: `bind to 127.0.0.1 instead of <${address}> if LAN access is not intentional`,
+  };
 }
 
-function statusToProbe(status) {
-  if (status >= 200 && status < 300) return "ok";
-  // A redirect (usually to a login page) or an auth demand means the service
-  // did not serve data without credentials — that is "protected", not "ok".
-  if (status >= 300 && status < 400) return "protected";
-  if (status === 401 || status === 403) return "protected";
-  return "error";
+// Probe states say exactly what was and was not established: "responds"
+// never means "safe", and "skipped" never means "clean".
+export const PROBE_STATES = {
+  unauthenticated:
+    "served a 2xx request with no credentials — the request went through",
+  "auth-required": "asked for credentials (401/403)",
+  responds:
+    "answered the request, but authentication was not established (redirect, 404, 5xx, ...)",
+  unknown:
+    "no HTTP response (connection refused, TLS-only service, or timeout)",
+  skipped: "no safe probe was attempted — this service was not checked",
+};
+
+export function statusToProbe(status) {
+  if (status === null || status === undefined) return "unknown";
+  if (status >= 200 && status < 300) return "unauthenticated";
+  if (status === 401 || status === 403) return "auth-required";
+  // Any other HTTP answer proves the service responds but says nothing about
+  // authentication — a redirect to a login page lands here too.
+  return "responds";
 }
 
 export function probeHostFor(address) {
@@ -253,14 +335,13 @@ export async function probeService(port, path, host = "127.0.0.1") {
   try {
     return await probeOnce("http", port, path, host);
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") return "timeout";
+    if (err instanceof Error && err.name === "AbortError") return "unknown";
     // A TLS-only service resets/closes an HTTP probe connection. Retry once
-    // over HTTPS before reporting the port as refused.
+    // over HTTPS before reporting the port as unreachable.
     try {
       return await probeOnce("https", port, path, host);
-    } catch (err2) {
-      if (err2 instanceof Error && err2.name === "AbortError") return "timeout";
-      return "refused";
+    } catch {
+      return "unknown";
     }
   }
 }
@@ -290,7 +371,7 @@ export function sortEntries(entries) {
 
 export function hasExposure(entries) {
   return entries.some(
-    (e) => e.classification === "lan-visible" && e.probe === "ok",
+    (e) => e.classification === "lan-visible" && e.probe === "unauthenticated",
   );
 }
 
@@ -345,10 +426,10 @@ export function isShellToolName(toolName) {
 export function hookDecision(prev, current) {
   const fresh = diffNewExposures(prev, current);
   if (fresh.length === 0) return { blocked: false, fresh };
-  const lines = fresh.map(
-    (e) =>
-      `${e.app} ${e.address}:${e.port} (probe: ${e.probe}) — fix: ${fixFor(e.app, e.address)}`,
-  );
+  const lines = fresh.map((e) => {
+    const r = remediationFor(e.app, e.address);
+    return `${e.app} ${e.address}:${e.port} (probe: ${e.probe}) — ${r.kind}: ${r.text}`;
+  });
   return {
     blocked: true,
     fresh,
@@ -433,16 +514,27 @@ export function renderText(entries, firewall = "unknown", policy = null) {
   if (firewall !== "unknown") lines.push(`  firewall: ${firewall}`);
   for (const e of entries) {
     lines.push(
-      `  ${e.app}  ${e.address}:${e.port}  [${e.classification}]  probe: ${e.probe}  pid ${e.pid || "-"}${e.container ? " container:" + e.container : ""}${e.interface ? " iface:" + e.interface : ""}`,
+      `  ${e.app}  ${e.address}:${e.port}  [${e.classification}]  probe: ${e.probe}${e.probeReason ? " (" + e.probeReason + ")" : ""}  pid ${e.pid || "-"}${e.container ? " container:" + e.container : ""}${e.interface ? " iface:" + e.interface : ""}`,
     );
   }
   const lan = entries.filter((e) => e.classification === "lan-visible");
-  const lanNoAuth = lan.filter((e) => e.probe === "ok").length;
+  const lanNoAuth = lan.filter((e) => e.probe === "unauthenticated").length;
   lines.push(
     `  ${entries.length} listeners | ${lan.length} LAN-visible | ${lanNoAuth} LAN-visible with no auth`,
   );
+  lines.push(
+    "  loopback-only = reachable only from this machine | lan-visible = reachable by anyone on the same network",
+  );
+  lines.push(
+    "  probe states: unauthenticated = served a 2xx with no credentials; auth-required = demanded 401/403; responds = answered, auth not established; unknown = no HTTP response; skipped = no safe probe",
+  );
+  const printedAdvice = new Set();
   for (const e of lan) {
-    lines.push(`  fix: ${fixFor(e.app, e.address)}`);
+    const r = remediationFor(e.app, e.address);
+    const key = `${r.kind}:${e.app}:${r.text}`;
+    if (printedAdvice.has(key)) continue;
+    printedAdvice.add(key);
+    lines.push(`  ${r.kind}: ${e.app} — ${r.text}`);
   }
   const findings = entries.flatMap((e) =>
     (e.checks || []).map((c) => ({ entry: e, check: c })),
@@ -483,6 +575,13 @@ export function renderJson(
     {
       version,
       firewall,
+      legend: {
+        classification: {
+          "loopback-only": "reachable only from this machine",
+          "lan-visible": "reachable by anyone on the same network",
+        },
+        probe: PROBE_STATES,
+      },
       ...(policy ? { policy } : {}),
       listeners: entries.map((e) => ({
         app: e.app,
@@ -494,6 +593,10 @@ export function renderJson(
         ...(e.checks ? { checks: e.checks } : {}),
         ...(e.hostCheck ? { hostCheck: e.hostCheck } : {}),
         ...(e.interface ? { interface: e.interface } : {}),
+        ...(e.probeReason ? { probeReason: e.probeReason } : {}),
+        ...(e.classification === "lan-visible"
+          ? { remediation: remediationFor(e.app, e.address) }
+          : {}),
         classification: e.classification,
         probe: e.probe,
       })),
@@ -502,7 +605,8 @@ export function renderJson(
         lanVisible: entries.filter((e) => e.classification === "lan-visible")
           .length,
         noAuth: entries.filter(
-          (e) => e.classification === "lan-visible" && e.probe === "ok",
+          (e) =>
+            e.classification === "lan-visible" && e.probe === "unauthenticated",
         ).length,
       },
     },
@@ -540,7 +644,7 @@ export function renderSarif(entries, version, firewall = "unknown") {
                   text: "Service is visible on the LAN",
                 },
                 fullDescription: {
-                  text: "A service is bound beyond loopback. It may require credentials (the probe did not succeed without them), but it is reachable by anyone on the same network.",
+                  text: "A service is bound beyond loopback. lanleak did not establish that it answers without credentials — the probe may have been skipped, may have failed, or the service may have demanded authentication. It is reachable by anyone on the same network.",
                 },
                 defaultConfiguration: { level: "warning" },
               },
@@ -550,7 +654,8 @@ export function renderSarif(entries, version, firewall = "unknown") {
         results: entries
           .filter((e) => e.classification === "lan-visible")
           .map((e) => {
-            const exposed = e.probe === "ok";
+            const exposed = e.probe === "unauthenticated";
+            const remediation = remediationFor(e.app, e.address);
             return {
               ruleId: exposed ? "LAN-001" : "LAN-002",
               level: exposed ? "error" : "warning",
@@ -558,7 +663,7 @@ export function renderSarif(entries, version, firewall = "unknown") {
                 text:
                   `${e.app} listening on ${e.address}:${e.port} is LAN-visible` +
                   (exposed ? " and answers with no authentication" : "") +
-                  `. Fix: ${fixFor(e.app, e.address)}`,
+                  `. ${remediation.kind === "note" ? "Note" : "Fix"}: ${remediation.text}`,
               },
               locations: [
                 {
@@ -580,6 +685,8 @@ export function renderSarif(entries, version, firewall = "unknown") {
                 ...(e.container ? { container: e.container } : {}),
                 ...(e.checks ? { checks: e.checks } : {}),
                 ...(e.interface ? { interface: e.interface } : {}),
+                ...(e.probeReason ? { probeReason: e.probeReason } : {}),
+                remediation: remediation.text,
               },
             };
           }),
@@ -604,7 +711,7 @@ export function renderPrometheus(entries, version, firewall = "unknown") {
     else byClass.unknown += 1;
   }
   const noAuth = entries.filter(
-    (e) => e.classification === "lan-visible" && e.probe === "ok",
+    (e) => e.classification === "lan-visible" && e.probe === "unauthenticated",
   ).length;
   const lines = [
     `# lanleak ${version} — listening-port audit (see https://github.com/Ehsas317/lanleak)`,
@@ -641,7 +748,7 @@ export function renderCard(entries, version) {
     (e) => e.classification === "lan-visible",
   ).length;
   const noAuth = entries.filter(
-    (e) => e.classification === "lan-visible" && e.probe === "ok",
+    (e) => e.classification === "lan-visible" && e.probe === "unauthenticated",
   ).length;
   const stat = (x, value, color, label) =>
     `<text x="${x}" y="212" font-family="monospace" font-size="76" font-weight="bold" fill="${color}">${value}</text>` +
@@ -808,7 +915,7 @@ export function renderDiffText(diff) {
   if (diff.added.length === 0) lines.push("    (none)");
   for (const e of diff.added) {
     lines.push(
-      `    + ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} pid ${e.pid || "-"} — fix: ${fixFor(e.app, e.address)}`,
+      `    + ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} pid ${e.pid || "-"} — ${remediationFor(e.app, e.address).kind}: ${remediationFor(e.app, e.address).text}`,
     );
   }
   lines.push(`  REMOVED (${diff.removed.length}):`);
@@ -894,18 +1001,20 @@ export function ollamaSecurityCheck(probe) {
     ? `${probe.probeHost}:${probe.port}`
     : "an unprobeable bind address";
   const evidence =
-    probe.probe === "ok"
+    probe.probe === "unauthenticated"
       ? `GET /api/tags answered 2xx without credentials via loopback probe to ${target}`
-      : probe.probe === "protected"
-        ? `GET /api/tags demanded authentication (redirect/401/403) via loopback probe to ${target}`
-        : `GET /api/tags probe ended ${probe.probe} via loopback probe to ${target}`;
+      : probe.probe === "auth-required"
+        ? `GET /api/tags demanded authentication (401/403) via loopback probe to ${target}`
+        : probe.probe === "responds"
+          ? `GET /api/tags answered, but authentication was not established (redirect or non-2xx status) via loopback probe to ${target}`
+          : `GET /api/tags probe ended ${probe.probe} via loopback probe to ${target}`;
   return {
     id: "ollama-noauth",
     service: "ollama",
     result:
-      probe.probe === "ok"
+      probe.probe === "unauthenticated"
         ? "fail"
-        : probe.probe === "protected"
+        : probe.probe === "auth-required"
           ? "pass"
           : "unknown",
     evidence,
@@ -971,7 +1080,7 @@ export function evaluateHostCheck(input) {
   const { legitProbe, foreignStatus, foreignHost, target } = input;
   const limitations =
     "Host-header acceptance alone does not prove DNS-rebinding exploitability; reverse proxies and virtual hosts may accept any Host legitimately. Only status classes were compared.";
-  if (legitProbe !== "ok") {
+  if (legitProbe !== "unauthenticated") {
     return {
       result: "inconclusive",
       foreignHost,
@@ -1077,8 +1186,19 @@ export async function audit(opts = {}) {
         probe && probeHost
           ? await probeService(l.port, probe, probeHost)
           : "skipped";
+      const probeReason =
+        state === "skipped"
+          ? probe
+            ? "no local address to probe (IPv6 zone id)"
+            : `no known probe path for ${app}`
+          : state === "unknown"
+            ? PROBE_STATES.unknown
+            : null;
       const hostCheck =
-        opts.checkHostHeader && probe && probeHost && state === "ok"
+        opts.checkHostHeader &&
+        probe &&
+        probeHost &&
+        state === "unauthenticated"
           ? evaluateHostCheck({
               legitProbe: state,
               foreignStatus: await probeWithHostHeader(
@@ -1107,6 +1227,7 @@ export async function audit(opts = {}) {
         probe: state,
         ...(checks.length ? { checks } : {}),
         ...(hostCheck ? { hostCheck } : {}),
+        ...(probeReason ? { probeReason } : {}),
       };
     }),
   );
@@ -1632,7 +1753,7 @@ export async function main(argv = process.argv.slice(2)) {
       } else {
         console.log(renderDiffText(diff));
       }
-      if (strict && diff.added.some((e) => e.probe === "ok")) {
+      if (strict && diff.added.some((e) => e.probe === "unauthenticated")) {
         process.exitCode = 1;
       }
       return;
@@ -1661,7 +1782,7 @@ export async function main(argv = process.argv.slice(2)) {
           });
           for (const e of diffNewExposures(prev, cur)) {
             console.log(
-              `NEW EXPOSURE: ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} — fix: ${fixFor(e.app, e.address)}`,
+              `NEW EXPOSURE: ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} — ${remediationFor(e.app, e.address).kind}: ${remediationFor(e.app, e.address).text}`,
             );
           }
           prev = cur;

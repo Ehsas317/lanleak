@@ -25,6 +25,8 @@ import {
   probeHostFor,
   evaluateChecks,
   evaluatePolicy,
+  statusToProbe,
+  remediationFor,
   probeWithHostHeader,
   evaluateHostCheck,
   renderCard,
@@ -267,16 +269,20 @@ describe("sortEntries + hasExposure", () => {
 
   it("hasExposure requires LAN-visible AND probe ok", () => {
     assert.equal(
-      hasExposure([entry({ classification: "lan-visible", probe: "ok" })]),
+      hasExposure([
+        entry({ classification: "lan-visible", probe: "unauthenticated" }),
+      ]),
       true,
     );
     assert.equal(
-      hasExposure([entry({ classification: "loopback-only", probe: "ok" })]),
+      hasExposure([
+        entry({ classification: "loopback-only", probe: "unauthenticated" }),
+      ]),
       false,
     );
     assert.equal(
       hasExposure([
-        entry({ classification: "lan-visible", probe: "protected" }),
+        entry({ classification: "lan-visible", probe: "auth-required" }),
       ]),
       false,
     );
@@ -292,7 +298,7 @@ describe("diffNewExposures (watch)", () => {
     pid: "1",
     command: "ollama",
     classification: "lan-visible",
-    probe: "ok",
+    probe: "unauthenticated",
     ...over,
   });
 
@@ -331,61 +337,61 @@ describe("probeService (loopback integration)", () => {
     }
   }
 
-  it("reports ok on a 200 answer with no credentials", async () => {
+  it("reports unauthenticated on a 200 answer with no credentials", async () => {
     await withServer(
       (_req, res) => {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end("{}");
       },
       async (port) => {
-        assert.equal(await probeService(port, "/api/tags"), "ok");
+        assert.equal(await probeService(port, "/api/tags"), "unauthenticated");
       },
     );
   });
 
-  it("reports protected on a redirect to a login page (never follows)", async () => {
+  it("reports responds on a redirect to a login page (never follows)", async () => {
     await withServer(
       (_req, res) => {
         res.writeHead(302, { Location: "/login" });
         res.end();
       },
       async (port) => {
-        assert.equal(await probeService(port, "/api/status"), "protected");
+        assert.equal(await probeService(port, "/api/status"), "responds");
       },
     );
   });
 
-  it("reports protected on 401", async () => {
+  it("reports auth-required on 401", async () => {
     await withServer(
       (_req, res) => {
         res.writeHead(401);
         res.end();
       },
       async (port) => {
-        assert.equal(await probeService(port, "/"), "protected");
+        assert.equal(await probeService(port, "/"), "auth-required");
       },
     );
   });
 
-  it("reports error on 404 (answered, but no data)", async () => {
+  it("reports responds on 404 (answered, but no data)", async () => {
     await withServer(
       (_req, res) => {
         res.writeHead(404);
         res.end();
       },
       async (port) => {
-        assert.equal(await probeService(port, "/nope"), "error");
+        assert.equal(await probeService(port, "/nope"), "responds");
       },
     );
   });
 
-  it("reports timeout when the server never answers", async () => {
+  it("reports unknown when the server never answers", async () => {
     await withServer(
       () => {
         // Intentionally never respond.
       },
       async (port) => {
-        assert.equal(await probeService(port, "/"), "timeout");
+        assert.equal(await probeService(port, "/"), "unknown");
       },
     );
   });
@@ -421,20 +427,23 @@ describe("probeService (loopback integration)", () => {
     const port = server.address().port;
     try {
       // Default loopback probe must miss (nothing on 127.0.0.1:port)...
-      assert.equal(await probeService(port, "/"), "refused");
+      assert.equal(await probeService(port, "/"), "unknown");
       // ...while probing the actual bind address finds the service.
-      assert.equal(await probeService(port, "/", iface.address), "ok");
+      assert.equal(
+        await probeService(port, "/", iface.address),
+        "unauthenticated",
+      );
     } finally {
       server.close();
     }
   });
 
-  it("reports refused on a closed port", async () => {
+  it("reports unknown on a closed port", async () => {
     const server = http.createServer((_req, res) => res.end("ok"));
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const port = server.address().port;
     await new Promise((resolve) => server.close(() => resolve()));
-    assert.equal(await probeService(port, "/"), "refused");
+    assert.equal(await probeService(port, "/"), "unknown");
   });
 });
 
@@ -461,7 +470,7 @@ describe("renderText", () => {
         pid: "1",
         command: "ollama",
         classification: "lan-visible",
-        probe: "ok",
+        probe: "unauthenticated",
       },
       {
         app: "rapportd",
@@ -521,7 +530,7 @@ describe("renderJson", () => {
         pid: "1",
         command: "ollama",
         classification: "lan-visible",
-        probe: "ok",
+        probe: "unauthenticated",
       },
       {
         app: "ollama",
@@ -530,7 +539,7 @@ describe("renderJson", () => {
         pid: "1",
         command: "ollama",
         classification: "loopback-only",
-        probe: "ok",
+        probe: "unauthenticated",
       },
     ];
     const parsed = JSON.parse(renderJson(entries, VERSION));
@@ -599,7 +608,7 @@ describe("agent hook helpers", () => {
     pid: "1",
     command: "ollama",
     classification: "lan-visible",
-    probe: "ok",
+    probe: "unauthenticated",
     ...over,
   });
 
@@ -846,7 +855,7 @@ describe("MCP server", () => {
         pid: "42",
         command: "ollama",
         classification: "lan-visible",
-        probe: "ok",
+        probe: "unauthenticated",
       },
     ],
     firewall: "on",
@@ -1119,7 +1128,12 @@ describe("ignore list", () => {
     const entries = [
       entry({ app: "rapportd", command: "rapportd", port: 50863 }),
       entry({ app: "airplay", command: "airplay", port: 5000 }),
-      entry({ app: "ollama", command: "ollama", port: 11434, probe: "ok" }),
+      entry({
+        app: "ollama",
+        command: "ollama",
+        port: 11434,
+        probe: "unauthenticated",
+      }),
     ];
     const byName = applyIgnoreList(entries, [{ name: "RAPPORTD", port: null }]);
     assert.deepEqual(
@@ -1171,7 +1185,7 @@ describe("snapshot diff", () => {
 
   it("diffSnapshots reports added/removed/changed LAN-visible keys only", () => {
     const before = [
-      entry({ app: "ollama", port: 11434, probe: "ok" }),
+      entry({ app: "ollama", port: 11434, probe: "unauthenticated" }),
       entry({ app: "staleapp", port: 9999 }),
       entry({
         app: "localthing",
@@ -1181,14 +1195,14 @@ describe("snapshot diff", () => {
       }),
     ];
     const after = [
-      entry({ app: "ollama", port: 11434, probe: "protected" }),
+      entry({ app: "ollama", port: 11434, probe: "auth-required" }),
       entry({ app: "newapp", port: 8080 }),
       entry({
         app: "localthing",
         port: 3000,
         classification: "loopback-only",
         address: "127.0.0.1",
-        probe: "ok",
+        probe: "unauthenticated",
       }),
     ];
     const diff = diffSnapshots(before, after);
@@ -1202,8 +1216,8 @@ describe("snapshot diff", () => {
     );
     assert.equal(diff.changed.length, 1);
     assert.equal(diff.changed[0].key, "ollama:11434");
-    assert.equal(diff.changed[0].before.probe, "ok");
-    assert.equal(diff.changed[0].after.probe, "protected");
+    assert.equal(diff.changed[0].before.probe, "unauthenticated");
+    assert.equal(diff.changed[0].after.probe, "auth-required");
   });
 
   it("renderDiffText always prints all three sections", () => {
@@ -1337,7 +1351,7 @@ describe("docker enrichment", () => {
         pid: "9",
         command: "docker",
         classification: "lan-visible",
-        probe: "ok",
+        probe: "unauthenticated",
         container: "fake-ollama",
       },
     ];
@@ -1367,14 +1381,14 @@ describe("renderPrometheus", () => {
   it("emits per-classification totals and the no-auth gauge", () => {
     const out = renderPrometheus(
       [
-        entry({ app: "ollama", port: 11434, probe: "ok" }),
-        entry({ app: "jupyter", port: 8888, probe: "protected" }),
+        entry({ app: "ollama", port: 11434, probe: "unauthenticated" }),
+        entry({ app: "jupyter", port: 8888, probe: "auth-required" }),
         entry({
           app: "local",
           address: "127.0.0.1",
           port: 3000,
           classification: "loopback-only",
-          probe: "ok",
+          probe: "unauthenticated",
         }),
       ],
       VERSION,
@@ -1393,7 +1407,7 @@ describe("renderPrometheus", () => {
     assert.match(out, /^lanleak_firewall_on 1$/m);
     assert.match(
       out,
-      /lanleak_listener_info\{app="ollama",address="\*",port="11434",classification="lan-visible",probe="ok"\} 1/,
+      /lanleak_listener_info\{app="ollama",address="\*",port="11434",classification="lan-visible",probe="unauthenticated"\} 1/,
     );
   });
 
@@ -1430,7 +1444,7 @@ describe("service checks", () => {
   it("evaluateChecks maps ollama probe outcomes to fail/pass/unknown with evidence", () => {
     const fail = evaluateChecks({
       app: "ollama",
-      probe: "ok",
+      probe: "unauthenticated",
       probeHost: "127.0.0.1",
       port: 11434,
     });
@@ -1442,7 +1456,7 @@ describe("service checks", () => {
     assert.match(fail[0].limitations, /Only GET \/api\/tags was probed/);
     const pass = evaluateChecks({
       app: "ollama",
-      probe: "protected",
+      probe: "auth-required",
       probeHost: "192.168.1.5",
       port: 11434,
     });
@@ -1458,7 +1472,7 @@ describe("service checks", () => {
     assert.deepEqual(
       evaluateChecks({
         app: "jupyter",
-        probe: "ok",
+        probe: "unauthenticated",
         probeHost: "127.0.0.1",
         port: 8888,
       }),
@@ -1467,7 +1481,7 @@ describe("service checks", () => {
     assert.deepEqual(
       evaluateChecks({
         app: "comfyui",
-        probe: "ok",
+        probe: "unauthenticated",
         probeHost: "127.0.0.1",
         port: 8188,
       }),
@@ -1484,10 +1498,10 @@ describe("service checks", () => {
         pid: "42",
         command: "ollama",
         classification: "lan-visible",
-        probe: "ok",
+        probe: "unauthenticated",
         checks: evaluateChecks({
           app: "ollama",
-          probe: "ok",
+          probe: "unauthenticated",
           probeHost: "127.0.0.1",
           port: 11434,
         }),
@@ -1515,9 +1529,151 @@ describe("service checks", () => {
       );
       const parsed = JSON.parse(out);
       for (const l of parsed.listeners) {
-        if (l.app === "ollama" && l.probe === "ok") {
+        if (l.app === "ollama" && l.probe === "unauthenticated") {
           assert.equal(l.checks?.[0]?.id, "ollama-noauth");
           assert.equal(l.checks?.[0]?.result, "fail");
+        }
+      }
+    },
+  );
+});
+
+describe("probe vocabulary + remediation", () => {
+  it("statusToProbe separates a response from an authentication verdict", () => {
+    assert.equal(statusToProbe(200), "unauthenticated");
+    assert.equal(statusToProbe(204), "unauthenticated");
+    assert.equal(statusToProbe(401), "auth-required");
+    assert.equal(statusToProbe(403), "auth-required");
+    assert.equal(statusToProbe(302), "responds");
+    assert.equal(statusToProbe(404), "responds");
+    assert.equal(statusToProbe(500), "responds");
+    assert.equal(statusToProbe(null), "unknown");
+  });
+
+  it("remediation is service-specific and never blames by-design services", () => {
+    const ollama = remediationFor("ollama", "*");
+    assert.equal(ollama.kind, "fix");
+    assert.match(ollama.text, /OLLAMA_HOST=127\.0\.0\.1/);
+    const rapportd = remediationFor("rapportd", "*");
+    assert.equal(rapportd.kind, "note");
+    assert.match(rapportd.text, /Continuity/);
+    assert.equal(remediationFor("airplay", "*").kind, "note");
+    const opencode = remediationFor("opencode", "*");
+    assert.equal(opencode.kind, "fix");
+    assert.match(opencode.text, /intentional/);
+    const unknown = remediationFor("some-random-server", "*");
+    assert.equal(unknown.kind, "fix");
+    assert.match(unknown.text, /if LAN access is not intentional/);
+    // A known service matched inside a longer command line still resolves.
+    assert.equal(remediationFor("ollama serve", "*").kind, "fix");
+  });
+
+  it("text output explains the vocabulary and does not repeat identical advice", () => {
+    const entries = [
+      {
+        app: "rapportd",
+        address: "*",
+        port: 1,
+        pid: "1",
+        command: "rapportd",
+        classification: "lan-visible",
+        probe: "skipped",
+        probeReason: "no known probe path for rapportd",
+      },
+      {
+        app: "rapportd",
+        address: "*",
+        port: 2,
+        pid: "1",
+        command: "rapportd",
+        classification: "lan-visible",
+        probe: "skipped",
+        probeReason: "no known probe path for rapportd",
+      },
+      {
+        app: "ollama",
+        address: "*",
+        port: 11434,
+        pid: "2",
+        command: "ollama",
+        classification: "lan-visible",
+        probe: "unauthenticated",
+      },
+    ];
+    const out = renderText(entries);
+    assert.match(out, /loopback-only = reachable only from this machine/);
+    assert.match(out, /probe states: unauthenticated/);
+    assert.match(out, /note: rapportd — macOS Continuity/);
+    assert.match(out, /fix: ollama — set OLLAMA_HOST=127\.0\.0\.1/);
+    assert.match(out, /probe: skipped \(no known probe path for rapportd\)/);
+    assert.equal(
+      out.split("note: rapportd").length - 1,
+      1,
+      "identical advice must not repeat",
+    );
+  });
+
+  it("JSON carries the legend, remediation, and probe reasons", () => {
+    const entries = [
+      {
+        app: "ollama",
+        address: "*",
+        port: 11434,
+        pid: "2",
+        command: "ollama",
+        classification: "lan-visible",
+        probe: "unauthenticated",
+      },
+      {
+        app: "weird",
+        address: "*",
+        port: 9999,
+        pid: "3",
+        command: "weird",
+        classification: "lan-visible",
+        probe: "skipped",
+        probeReason: "no known probe path for weird",
+      },
+    ];
+    const parsed = JSON.parse(renderJson(entries, "0.0.0"));
+    assert.match(parsed.legend.probe.unauthenticated, /2xx/);
+    assert.match(parsed.legend.classification["lan-visible"], /same network/);
+    assert.equal(parsed.listeners[0].remediation.kind, "fix");
+    assert.match(parsed.listeners[0].remediation.text, /OLLAMA_HOST/);
+    assert.equal(
+      parsed.listeners[1].probeReason,
+      "no known probe path for weird",
+    );
+  });
+
+  itIfCollector(
+    "live CLI uses the new vocabulary and explains skipped probes",
+    () => {
+      const out = execFileSync(
+        process.execPath,
+        [join(repo, "src", "lanleak.js"), "--json"],
+        { encoding: "utf8", timeout: 60000 },
+      );
+      const parsed = JSON.parse(out);
+      const states = [
+        "unauthenticated",
+        "auth-required",
+        "responds",
+        "unknown",
+        "skipped",
+      ];
+      for (const l of parsed.listeners) {
+        assert.ok(
+          states.includes(l.probe),
+          `unexpected probe state ${l.probe}`,
+        );
+        if (l.probe === "skipped") {
+          assert.equal(typeof l.probeReason, "string");
+          assert.ok(l.probeReason.length > 0);
+        }
+        if (l.classification === "lan-visible") {
+          assert.ok(["fix", "note"].includes(l.remediation.kind));
+          assert.equal(typeof l.remediation.text, "string");
         }
       }
     },
@@ -1537,14 +1693,14 @@ describe("baseline policy", () => {
   });
 
   const mixed = [
-    entry({ app: "ollama", port: 11434, probe: "ok" }),
-    entry({ app: "jupyter", port: 8888, probe: "protected" }),
+    entry({ app: "ollama", port: 11434, probe: "unauthenticated" }),
+    entry({ app: "jupyter", port: 8888, probe: "auth-required" }),
     entry({
       app: "localthing",
       address: "127.0.0.1",
       port: 3000,
       classification: "loopback-only",
-      probe: "ok",
+      probe: "unauthenticated",
     }),
   ];
 
@@ -1625,23 +1781,32 @@ describe("host-header check", () => {
       target: "127.0.0.1:8188",
     };
     assert.equal(
-      evaluateHostCheck({ legitProbe: "ok", foreignStatus: 200, ...base })
-        .result,
+      evaluateHostCheck({
+        legitProbe: "unauthenticated",
+        foreignStatus: 200,
+        ...base,
+      }).result,
       "accepted",
     );
     assert.equal(
-      evaluateHostCheck({ legitProbe: "ok", foreignStatus: 421, ...base })
-        .result,
+      evaluateHostCheck({
+        legitProbe: "unauthenticated",
+        foreignStatus: 421,
+        ...base,
+      }).result,
       "rejected",
     );
     assert.equal(
-      evaluateHostCheck({ legitProbe: "ok", foreignStatus: null, ...base })
-        .result,
+      evaluateHostCheck({
+        legitProbe: "unauthenticated",
+        foreignStatus: null,
+        ...base,
+      }).result,
       "inconclusive",
     );
     assert.equal(
       evaluateHostCheck({
-        legitProbe: "protected",
+        legitProbe: "auth-required",
         foreignStatus: 200,
         ...base,
       }).result,
@@ -1671,7 +1836,7 @@ describe("host-header check", () => {
     try {
       const sp = strict.address().port;
       const lp = lax.address().port;
-      assert.equal(await probeService(sp, "/"), "ok");
+      assert.equal(await probeService(sp, "/"), "unauthenticated");
       assert.equal(
         await probeWithHostHeader(
           sp,
@@ -1710,7 +1875,7 @@ describe("host-header check", () => {
         assert.ok(
           ["accepted", "rejected", "inconclusive"].includes(l.hostCheck.result),
         );
-        assert.equal(l.probe, "ok");
+        assert.equal(l.probe, "unauthenticated");
       }
     },
   );
@@ -1800,7 +1965,7 @@ describe("renderCard", () => {
         app: "ollama",
         address: "192.168.1.10",
         port: 11434,
-        probe: "ok",
+        probe: "unauthenticated",
       }),
       entry({ app: "rapportd", address: "*", port: 50863 }),
       entry({
@@ -1854,7 +2019,7 @@ describe("renderSarif", () => {
         address: "*",
         port: 11434,
         pid: "42",
-        probe: "ok",
+        probe: "unauthenticated",
       }),
       entry({
         app: "comfyui",
@@ -1862,7 +2027,7 @@ describe("renderSarif", () => {
         address: "0.0.0.0",
         port: 8188,
         pid: "43",
-        probe: "protected",
+        probe: "auth-required",
       }),
       entry({
         app: "ollama",
@@ -1871,7 +2036,7 @@ describe("renderSarif", () => {
         port: 63635,
         pid: "42",
         classification: "loopback-only",
-        probe: "ok",
+        probe: "unauthenticated",
       }),
     ];
     const doc = JSON.parse(renderSarif(entries, VERSION));
@@ -1911,7 +2076,7 @@ describe("renderSarif", () => {
           entry({
             classification: "loopback-only",
             address: "127.0.0.1",
-            probe: "ok",
+            probe: "unauthenticated",
           }),
         ],
         VERSION,
