@@ -9,9 +9,10 @@
 import { execSync, spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import net from "node:net";
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.11.0";
+export const VERSION = "0.12.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -618,7 +619,55 @@ function detectFirewallState() {
   }
 }
 
-export async function audit() {
+export function parseIgnorePatterns(text) {
+  const patterns = [];
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const colon = line.lastIndexOf(":");
+    if (colon === 0) {
+      const port = Number(line.slice(1));
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+        patterns.push({ name: "", port });
+      }
+      continue;
+    }
+    if (colon > 0) {
+      const name = line.slice(0, colon).trim().toLowerCase();
+      const portPart = line.slice(colon + 1).trim();
+      if (!name) continue;
+      if (portPart === "*") {
+        patterns.push({ name, port: null });
+        continue;
+      }
+      const port = Number(portPart);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+        patterns.push({ name, port });
+      }
+      continue; // unparseable name:port — skip (ignore files are user-curated)
+    }
+    patterns.push({ name: line.toLowerCase(), port: null });
+  }
+  return patterns;
+}
+
+export function applyIgnoreList(entries, patterns) {
+  if (!patterns || patterns.length === 0) return entries;
+  return entries.filter((e) => {
+    const haystacks = [e.app || "", e.command || ""].map((s) =>
+      s.toLowerCase(),
+    );
+    return !patterns.some((p) => {
+      const nameOk =
+        !p.name || haystacks.some((h) => h.includes(p.name.toLowerCase()));
+      const portOk =
+        p.port === null || p.port === undefined || e.port === p.port;
+      return nameOk && portOk;
+    });
+  });
+}
+
+export async function audit(opts = {}) {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
   const entries = await Promise.all(
@@ -636,7 +685,8 @@ export async function audit() {
       };
     }),
   );
-  return { entries: sortEntries(entries), firewall: firewallState() };
+  const visible = applyIgnoreList(sortEntries(entries), opts.ignore || []);
+  return { entries: visible, firewall: firewallState() };
 }
 
 // Probe child for the kernel self-test: tries to bind 127.0.0.1:<port> over
@@ -775,6 +825,7 @@ Usage:
   node src/lanleak.js watch      watch for new LAN-visible listeners (Ctrl+C to stop)
   node src/lanleak.js selftest   Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
   node src/lanleak.js mcp          MCP stdio server (tools: lanleak_audit, lanleak_selftest)
+  node src/lanleak.js --ignore <file>  hide listeners matching ignore-file patterns
   node src/lanleak.js --help     print this usage
   node src/lanleak.js --version
 
@@ -810,7 +861,11 @@ function negotiateMcpVersion(requested) {
     : MCP_PROTOCOL_VERSIONS[0];
 }
 
-export async function handleMcpRequest(request, auditFn = audit, selftestFn = runKernelSelftest) {
+export async function handleMcpRequest(
+  request,
+  auditFn = audit,
+  selftestFn = runKernelSelftest,
+) {
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     return {
       jsonrpc: "2.0",
@@ -831,9 +886,7 @@ export async function handleMcpRequest(request, auditFn = audit, selftestFn = ru
       case "initialize": {
         if (isNotification) return null;
         return respond({
-          protocolVersion: negotiateMcpVersion(
-            request.params?.protocolVersion,
-          ),
+          protocolVersion: negotiateMcpVersion(request.params?.protocolVersion),
           capabilities: { tools: {} },
           serverInfo: { name: "lanleak", version: VERSION },
         });
@@ -841,7 +894,9 @@ export async function handleMcpRequest(request, auditFn = audit, selftestFn = ru
       case "ping":
         return isNotification ? null : respond({});
       case "tools/list":
-        return isNotification ? null : respond({ tools: [LANLEAK_AUDIT_TOOL, LANLEAK_SELFTEST_TOOL] });
+        return isNotification
+          ? null
+          : respond({ tools: [LANLEAK_AUDIT_TOOL, LANLEAK_SELFTEST_TOOL] });
       case "tools/call": {
         if (isNotification) return null;
         const name = request.params?.name;
@@ -909,7 +964,11 @@ export async function handleMcpRequest(request, auditFn = audit, selftestFn = ru
   }
 }
 
-export async function handleMcpLine(line, auditFn = audit, selftestFn = runKernelSelftest) {
+export async function handleMcpLine(
+  line,
+  auditFn = audit,
+  selftestFn = runKernelSelftest,
+) {
   let request;
   try {
     request = JSON.parse(line);
@@ -924,7 +983,10 @@ export async function handleMcpLine(line, auditFn = audit, selftestFn = runKerne
   return response === null ? null : JSON.stringify(response);
 }
 
-export async function runMcpServer(auditFn = audit, selftestFn = runKernelSelftest) {
+export async function runMcpServer(
+  auditFn = audit,
+  selftestFn = runKernelSelftest,
+) {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of rl) {
     if (!line.trim()) continue;
@@ -932,7 +994,6 @@ export async function runMcpServer(auditFn = audit, selftestFn = runKernelSelfte
     if (responseLine !== null) process.stdout.write(responseLine + "\n");
   }
 }
-
 
 export async function main(argv = process.argv.slice(2)) {
   const known = new Set([
@@ -947,6 +1008,7 @@ export async function main(argv = process.argv.slice(2)) {
     "watch",
     "selftest",
     "mcp",
+    "--ignore",
   ]);
   const args = argv.slice();
   const help = args.includes("--help") || args.includes("-h");
@@ -958,7 +1020,20 @@ export async function main(argv = process.argv.slice(2)) {
   const watch = args.includes("watch");
   const selftest = args.includes("selftest");
   const mcp = args.includes("mcp");
-  const unknown = args.filter((a) => !known.has(a));
+  const ignoreEq = args.find((a) => a.startsWith("--ignore="));
+  const ignoreIdx = args.indexOf("--ignore");
+  const ignorePathFromArgs = ignoreEq
+    ? ignoreEq.slice("--ignore=".length)
+    : ignoreIdx >= 0
+      ? args[ignoreIdx + 1]
+      : null;
+  let ignorePatterns = [];
+  const unknown = args.filter(
+    (a) =>
+      !known.has(a) &&
+      a !== ignorePathFromArgs &&
+      !(ignoreEq && a === ignoreEq),
+  );
   if (help) {
     console.log(USAGE);
     return;
@@ -966,6 +1041,22 @@ export async function main(argv = process.argv.slice(2)) {
   if (version) {
     console.log(VERSION);
     return;
+  }
+  if (ignoreIdx >= 0 || ignoreEq) {
+    if (!ignorePathFromArgs || ignorePathFromArgs.startsWith("-")) {
+      console.error(USAGE);
+      process.exit(2);
+    }
+    try {
+      ignorePatterns = parseIgnorePatterns(
+        readFileSync(ignorePathFromArgs, "utf8"),
+      );
+    } catch (err) {
+      console.error(
+        `lanleak: cannot read ignore file ${ignorePathFromArgs}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      process.exit(1);
+    }
   }
   if (unknown.length) {
     console.error(USAGE);
@@ -991,7 +1082,7 @@ export async function main(argv = process.argv.slice(2)) {
       await runMcpServer();
       return;
     }
-    const { entries, firewall } = await audit();
+    const { entries, firewall } = await audit({ ignore: ignorePatterns });
     if (watch) {
       const lanCount = entries.filter(
         (e) => e.classification === "lan-visible",
@@ -1003,7 +1094,7 @@ export async function main(argv = process.argv.slice(2)) {
       let prev = entries;
       const tick = async () => {
         try {
-          const { entries: cur } = await audit();
+          const { entries: cur } = await audit({ ignore: ignorePatterns });
           for (const e of diffNewExposures(prev, cur)) {
             console.log(
               `NEW EXPOSURE: ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} — fix: ${fixFor(e.app, e.address)}`,

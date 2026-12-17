@@ -25,6 +25,7 @@ node bin/lanleak.js card       # counts-only SVG share card (safe to post)
 node bin/lanleak.js watch      # watch for new LAN-visible listeners (Ctrl+C to stop)
 node bin/lanleak.js selftest   # Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
 node bin/lanleak.js mcp          # MCP stdio server for agents (tools: lanleak_audit, lanleak_selftest)
+node bin/lanleak.js --ignore <file>  hide listeners matching ignore-file patterns
 ```
 
 Requires Node ≥ 20 (no build step, no dependencies).
@@ -82,6 +83,7 @@ The server speaks newline-delimited JSON-RPC (`initialize`, `tools/list`, `tools
 - Windows parsing (`Get-NetTCPConnection`) is fixture-tested but has not been live-verified on a Windows machine yet.
 - Probes are best-effort: timing/connection failures are reported as `refused`/`timeout`/`error`, not as "safe".
 - It never scans other hosts or the internet, never bypasses authentication, and makes no network requests except to your own loopback (and, in `selftest` on Linux, to its own dummy listener).
+- The ignore list (`--ignore <file>`, patterns `app`, `app:port`, `:port`, `#` comments) applies to CLI output (text/JSON/SARIF/card/watch); the MCP tool and agent hook always report the full unfiltered list.
 - No accounts, no telemetry, no uploads.
 
 ## Tests

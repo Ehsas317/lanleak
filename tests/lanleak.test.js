@@ -1,6 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import {
+  readFileSync,
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+  existsSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +33,8 @@ import {
   interpretSelftest,
   handleMcpRequest,
   handleMcpLine,
+  parseIgnorePatterns,
+  applyIgnoreList,
   parseFirewallState,
   firewallState,
   VERSION,
@@ -976,6 +984,72 @@ describe("MCP server", () => {
       );
     } else {
       assert.equal(typeof selftest.reason, "string");
+    }
+  });
+});
+
+describe("ignore list", () => {
+  const entry = (over) => ({
+    app: "x",
+    address: "*",
+    port: 1000,
+    pid: "1",
+    command: "x",
+    classification: "lan-visible",
+    probe: "skipped",
+    ...over,
+  });
+
+  it("parseIgnorePatterns parses app, app:port, :port; skips comments/junk", () => {
+    const patterns = parseIgnorePatterns(
+      "# comment\n\nrapportd\nAirPlay:5000\n:22\nbadline:99999\nx:*\n",
+    );
+    assert.deepEqual(patterns, [
+      { name: "rapportd", port: null },
+      { name: "airplay", port: 5000 },
+      { name: "", port: 22 },
+      { name: "x", port: null },
+    ]);
+  });
+
+  it("applyIgnoreList filters by app (case-insensitive), port, and command", () => {
+    const entries = [
+      entry({ app: "rapportd", command: "rapportd", port: 50863 }),
+      entry({ app: "airplay", command: "airplay", port: 5000 }),
+      entry({ app: "ollama", command: "ollama", port: 11434, probe: "ok" }),
+    ];
+    const byName = applyIgnoreList(entries, [{ name: "RAPPORTD", port: null }]);
+    assert.deepEqual(
+      byName.map((e) => e.app),
+      ["airplay", "ollama"],
+    );
+    const byPort = applyIgnoreList(entries, [{ name: "", port: 5000 }]);
+    assert.deepEqual(
+      byPort.map((e) => e.app),
+      ["rapportd", "ollama"],
+    );
+    const wrongPort = applyIgnoreList(entries, [
+      { name: "airplay", port: 7000 },
+    ]);
+    assert.equal(wrongPort.length, 3, "wrong port must not match");
+    assert.equal(applyIgnoreList(entries, []).length, 3);
+    assert.equal(applyIgnoreList(entries, null).length, 3);
+  });
+
+  it("CLI --ignore hides matching listeners from the report", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lanleak-ignore-"));
+    const ignoreFile = join(dir, "ignore.txt");
+    try {
+      writeFileSync(ignoreFile, "rapportd\n");
+      const out = execFileSync(
+        process.execPath,
+        [join(repo, "src", "lanleak.js"), "--ignore", ignoreFile],
+        { encoding: "utf8", timeout: 30000 },
+      );
+      assert.ok(!out.includes("rapportd"), "rapportd filtered out");
+      assert.match(out, /listeners \|/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
