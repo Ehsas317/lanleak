@@ -552,6 +552,14 @@ describe("agent hook helpers", () => {
     assert.equal(isShellToolName("Read"), false);
     assert.equal(isShellToolName("Write"), false);
     assert.equal(isShellToolName("web_search"), false);
+    // Cross-runtime shell spellings (Cursor/OpenCode/Codex variants)
+    assert.equal(isShellToolName("run_command"), true);
+    assert.equal(isShellToolName("cmd"), true);
+    assert.equal(isShellToolName("powershell"), true);
+    assert.equal(isShellToolName("shell_run"), true);
+    assert.equal(isShellToolName("mcp__server__run_command"), true);
+    assert.equal(isShellToolName("read_file"), false);
+    assert.equal(isShellToolName("edit"), false);
   });
 
   it("hookDecision blocks only on NEW LAN-visible listeners", () => {

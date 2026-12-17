@@ -44,10 +44,18 @@ Requires Node ≥ 20 (no build step, no dependencies).
 `node bin/lanleak.js mcp` runs a zero-dependency stdio MCP server exposing two tools: `lanleak_audit` (same JSON shape as `--json`) and `lanleak_selftest` (the CVE-2026-143532 kernel verdict as structured JSON). Configure it in your MCP client, for example:
 
 ```json
-{ "mcpServers": { "lanleak": { "command": "npx", "args": ["-y", "lanleak", "mcp"] } } }
+{
+  "mcpServers": {
+    "lanleak": { "command": "npx", "args": ["-y", "lanleak", "mcp"] }
+  }
+}
 ```
 
 The server speaks newline-delimited JSON-RPC (`initialize`, `tools/list`, `tools/call`) and never writes anything to stdout except protocol messages.
+
+## For agents
+
+Coding agents open most of these ports now, so lanleak is built agent-first: an MCP server (`lanleak mcp`, tools `lanleak_audit` + `lanleak_selftest`), a PostToolUse hook (`hooks/lanleak-posttooluse.js`) that blocks with a fix hint when a shell command opens a new LAN-visible port, and an `AGENTS.md` at the repo root that any AGENTS.md-aware agent (OpenCode, Codex, Cursor, Copilot) picks up automatically. Per-runtime setup snippets (Claude Code, OpenCode, Cursor, VS Code) are in [docs/agents.md](docs/agents.md).
 
 ## Agent hook (Claude Code / OpenCode)
 

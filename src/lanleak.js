@@ -12,7 +12,7 @@ import net from "node:net";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.12.0";
+export const VERSION = "0.13.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -305,12 +305,18 @@ export function parseHookInput(raw) {
 export function isShellToolName(toolName) {
   const t = (toolName || "").toLowerCase();
   // Empty/unknown tool names audit by default: warning late beats never.
+  if (t === "") return true;
+  // Agent runtimes name shell tools differently (Bash, shell, exec,
+  // run_command, cmd, powershell, terminal) — accept the common spellings,
+  // hyphens, underscores and compound names.
   return (
-    t === "" ||
     t.includes("bash") ||
     t.includes("shell") ||
     t.includes("terminal") ||
-    t.includes("exec")
+    t.includes("exec") ||
+    t.includes("cmd") ||
+    t.includes("command") ||
+    t.includes("powershell")
   );
 }
 
