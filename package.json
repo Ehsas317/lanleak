@@ -20,7 +20,7 @@
   },
   "scripts": {
     "start": "node bin/lanleak.js",
-    "test": "node --test tests/lanleak.test.js"
+    "test": "node --test tests/"
   },
   "license": "MIT"
 }

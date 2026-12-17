@@ -103,7 +103,7 @@ Coding agents open most of these ports now, so lanleak is built agent-first: an 
 npm test
 ```
 
-Fixture-based, deterministic, no live network probes (probe behavior is tested against a local loopback server; macOS, Linux, and Windows listener formats are all covered by captured-output fixtures; the kernel verdict logic is unit-tested with injected probe results).
+Fixture-based, deterministic, no live network probes (probe behavior is tested against a local loopback server; macOS, Linux, and Windows listener formats are all covered by captured-output fixtures; the kernel verdict logic is unit-tested with injected probe results). A seeded fuzz/chaos suite (`tests/chaos.test.js`) additionally mutates every parser with garbage input and churns real listeners mid-audit, asserting the tool never throws.
 
 ## License
 
