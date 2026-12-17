@@ -9,10 +9,11 @@
 import { execSync, spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import net from "node:net";
+import http from "node:http";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.18.0";
+export const VERSION = "0.19.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -450,6 +451,13 @@ export function renderText(entries, firewall = "unknown", policy = null) {
     );
     lines.push(`    limitations: ${f.check.limitations}`);
   }
+  for (const e of entries) {
+    if (!e.hostCheck) continue;
+    lines.push(
+      `  host-check: ${e.hostCheck.result.toUpperCase()} — ${e.hostCheck.evidence}`,
+    );
+    lines.push(`    limitations: ${e.hostCheck.limitations}`);
+  }
   if (policy) {
     lines.push(
       `  policy: ${policy.violations.length} violation(s) of ${policy.lanVisibleCount} LAN-visible`,
@@ -477,6 +485,7 @@ export function renderJson(entries, version, firewall = "unknown", policy = null
         command: e.command,
         ...(e.container ? { container: e.container } : {}),
         ...(e.checks ? { checks: e.checks } : {}),
+        ...(e.hostCheck ? { hostCheck: e.hostCheck } : {}),
         classification: e.classification,
         probe: e.probe,
       })),
@@ -917,14 +926,106 @@ export function evaluatePolicy(entries, allowPatterns) {
 }
 
 
+export function probeWithHostHeader(port, path, connectHost, hostHeader) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (v) => {
+      if (!settled) {
+        settled = true;
+        resolve(v);
+      }
+    };
+    const req = http.request(
+      {
+        host: connectHost,
+        port,
+        path,
+        method: "GET",
+        headers: { Host: hostHeader, Accept: "application/json" },
+      },
+      (res) => {
+        res.resume();
+        res.on("end", () => done(res.statusCode ?? null));
+        res.on("error", () => done(null));
+      },
+    );
+    req.setTimeout(1200, () => {
+      req.destroy();
+      done(null);
+    });
+    req.on("error", () => done(null));
+    req.end();
+  });
+}
+
+export function evaluateHostCheck(input) {
+  const { legitProbe, foreignStatus, foreignHost, target } = input;
+  const limitations =
+    "Host-header acceptance alone does not prove DNS-rebinding exploitability; reverse proxies and virtual hosts may accept any Host legitimately. Only status classes were compared.";
+  if (legitProbe !== "ok") {
+    return {
+      result: "inconclusive",
+      foreignHost,
+      foreignStatus: foreignStatus ?? null,
+      evidence: `legitimate probe ended ${legitProbe}; foreign-Host behavior not established for ${target}`,
+      limitations,
+    };
+  }
+  if (foreignStatus === null || foreignStatus === undefined) {
+    return {
+      result: "inconclusive",
+      foreignHost,
+      foreignStatus: null,
+      evidence: `foreign Host ${foreignHost} probe to ${target} produced no HTTP response`,
+      limitations,
+    };
+  }
+  if (foreignStatus >= 200 && foreignStatus < 300) {
+    return {
+      result: "accepted",
+      foreignHost,
+      foreignStatus,
+      evidence: `foreign Host ${foreignHost} answered ${foreignStatus} like the legitimate Host at ${target}`,
+      limitations,
+    };
+  }
+  if ([400, 401, 403, 404, 421].includes(foreignStatus)) {
+    return {
+      result: "rejected",
+      foreignHost,
+      foreignStatus,
+      evidence: `foreign Host ${foreignHost} rejected with ${foreignStatus} at ${target} while legitimate Host answered 2xx`,
+      limitations,
+    };
+  }
+  return {
+    result: "inconclusive",
+    foreignHost,
+    foreignStatus,
+    evidence: `foreign Host ${foreignHost} answered ${foreignStatus} at ${target}; inconclusive`,
+    limitations,
+  };
+}
+
+
 export async function audit(opts = {}) {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
+  const foreignHost = "lanleak-host-check-" + Math.random().toString(36).slice(2, 8) + ".invalid";
   const entries = await Promise.all(
     listeners.map(async (l) => {
       const { app, probe } = fingerprint(l.command, l.port);
       const probeHost = probe ? probeHostFor(l.address) : null;
       const state = probe && probeHost ? await probeService(l.port, probe, probeHost) : "skipped";
+      const hostCheck =
+        opts.checkHostHeader && probe && probeHost && state === "ok"
+          ? evaluateHostCheck({
+              legitProbe: state,
+              foreignStatus: await probeWithHostHeader(l.port, probe, probeHost, foreignHost),
+              foreignHost,
+              target: `${probeHost}:${l.port}`,
+            })
+          : null;
       const checks = evaluateChecks({ app, probe: state, probeHost, port: l.port });
       return {
         app,
@@ -935,6 +1036,7 @@ export async function audit(opts = {}) {
         classification: classify(l.address, l.port),
         probe: state,
         ...(checks.length ? { checks } : {}),
+        ...(hostCheck ? { hostCheck } : {}),
       };
     }),
   );
@@ -1087,6 +1189,7 @@ Usage:
   node src/lanleak.js diff <file>      compare current audit vs a saved snapshot
   node src/lanleak.js --prometheus     print Prometheus exposition metrics
   node src/lanleak.js --policy <file>  exit 1 if LAN-visible listeners fall outside the allow policy
+  node src/lanleak.js --check-host-header  opt-in: test Host-header acceptance on probed services
   node src/lanleak.js --help     print this usage
   node src/lanleak.js --version
 
@@ -1274,6 +1377,7 @@ export async function main(argv = process.argv.slice(2)) {
     "diff",
     "--prometheus",
     "--policy",
+    "--check-host-header",
   ]);
   const args = argv.slice();
   const help = args.includes("--help") || args.includes("-h");
@@ -1285,6 +1389,7 @@ export async function main(argv = process.argv.slice(2)) {
   const watch = args.includes("watch");
   const selftest = args.includes("selftest");
   const mcp = args.includes("mcp");
+  const checkHostHeader = args.includes("--check-host-header");
   const prometheus = args.includes("--prometheus");
   const policyEq = args.find((a) => a.startsWith("--policy="));
   const policyIdx = args.indexOf("--policy");
@@ -1459,7 +1564,7 @@ export async function main(argv = process.argv.slice(2)) {
       }
       return;
     }
-    const { entries, firewall } = await audit({ ignore: ignorePatterns });
+    const { entries, firewall } = await audit({ ignore: ignorePatterns, checkHostHeader });
     const policy = policyPatterns ? evaluatePolicy(entries, policyPatterns) : null;
     if (watch) {
       const lanCount = entries.filter(
@@ -1472,7 +1577,7 @@ export async function main(argv = process.argv.slice(2)) {
       let prev = entries;
       const tick = async () => {
         try {
-          const { entries: cur } = await audit({ ignore: ignorePatterns });
+          const { entries: cur } = await audit({ ignore: ignorePatterns, checkHostHeader });
           for (const e of diffNewExposures(prev, cur)) {
             console.log(
               `NEW EXPOSURE: ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} — fix: ${fixFor(e.app, e.address)}`,

@@ -90,6 +90,9 @@ lanleak --prometheus
 # Exit 1 if LAN-visible listeners fall outside the allow policy
 lanleak --policy policy.txt
 
+# Opt-in diagnostic: does a service trust any Host header? (not a vuln verdict)
+lanleak --check-host-header
+
 # Run the Linux kernel self-test
 lanleak selftest
 
@@ -763,6 +766,7 @@ lanleak is intentionally narrow. Understanding what it does not establish is as 
 - **Agent hook attribution:** The hook compares successive snapshots. It cannot prove which command created a new listener.
 - **Ignore-list scope:** Ignore patterns filter CLI reports, not MCP or hook results.
 - **Baseline policy gate:** `--policy <file>` (same pattern grammar as `--ignore`, interpreted as _allow_ rules) — any LAN-visible listener not matching an allow pattern is a violation and exits 1 in text/JSON output. An empty policy tolerates no LAN exposure.
+- **Host-header check is opt-in and diagnostic:** `--check-host-header` only compares responses; `accepted` means the service answered a foreign Host like its own — proxies and virtual hosts may do this legitimately. It is not a DNS-rebinding vulnerability verdict.
 - **No telemetry:** No accounts, analytics, telemetry, or uploads.
 
 The tool makes no network requests beyond its own loopback probes and the Linux self-test's own dummy listener.

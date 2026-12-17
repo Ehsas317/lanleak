@@ -25,6 +25,8 @@ import {
   probeHostFor,
   evaluateChecks,
   evaluatePolicy,
+  probeWithHostHeader,
+  evaluateHostCheck,
   renderCard,
   probeService,
   dedupeListeners,
@@ -1585,6 +1587,104 @@ describe("baseline policy", () => {
         }
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("host-header check", () => {
+  it("evaluateHostCheck maps legit/foreign outcomes", () => {
+    const base = {
+      foreignHost: "lanleak-host-check-x.invalid",
+      target: "127.0.0.1:8188",
+    };
+    assert.equal(
+      evaluateHostCheck({ legitProbe: "ok", foreignStatus: 200, ...base })
+        .result,
+      "accepted",
+    );
+    assert.equal(
+      evaluateHostCheck({ legitProbe: "ok", foreignStatus: 421, ...base })
+        .result,
+      "rejected",
+    );
+    assert.equal(
+      evaluateHostCheck({ legitProbe: "ok", foreignStatus: null, ...base })
+        .result,
+      "inconclusive",
+    );
+    assert.equal(
+      evaluateHostCheck({
+        legitProbe: "protected",
+        foreignStatus: 200,
+        ...base,
+      }).result,
+      "inconclusive",
+    );
+  });
+
+  it("probeWithHostHeader distinguishes strict-host from any-host services", async () => {
+    const strict = http.createServer((req, res) => {
+      const host = req.headers.host || "";
+      if (host.startsWith("127.0.0.1") || host.startsWith("localhost")) {
+        res.writeHead(200);
+        res.end("{}");
+      } else {
+        res.writeHead(421);
+        res.end("misdirected");
+      }
+    });
+    const lax = http.createServer((_req, res) => {
+      res.writeHead(200);
+      res.end("{}");
+    });
+    await Promise.all([
+      new Promise((r) => strict.listen(0, "127.0.0.1", r)),
+      new Promise((r) => lax.listen(0, "127.0.0.1", r)),
+    ]);
+    try {
+      const sp = strict.address().port;
+      const lp = lax.address().port;
+      assert.equal(await probeService(sp, "/"), "ok");
+      assert.equal(
+        await probeWithHostHeader(
+          sp,
+          "/",
+          "127.0.0.1",
+          "lanleak-host-check-x.invalid",
+        ),
+        421,
+      );
+      assert.equal(
+        await probeWithHostHeader(
+          lp,
+          "/",
+          "127.0.0.1",
+          "lanleak-host-check-x.invalid",
+        ),
+        200,
+      );
+    } finally {
+      strict.close();
+      lax.close();
+    }
+  });
+
+  itIfCollector(
+    "CLI --check-host-header attaches hostCheck to probed services",
+    () => {
+      const out = execFileSync(
+        process.execPath,
+        [join(repo, "src", "lanleak.js"), "--json", "--check-host-header"],
+        { encoding: "utf8", timeout: 60000 },
+      );
+      const parsed = JSON.parse(out);
+      for (const l of parsed.listeners) {
+        if (!("hostCheck" in l)) continue;
+        assert.ok(
+          ["accepted", "rejected", "inconclusive"].includes(l.hostCheck.result),
+        );
+        assert.equal(l.probe, "ok");
       }
     },
   );
