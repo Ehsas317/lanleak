@@ -10,26 +10,9 @@ import { execSync, spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import net from "node:net";
 
-                 
-                  
-              
-                  
-               
-  
+export const VERSION = "0.9.0";
 
-              
-              
-                  
-               
-              
-                  
-                                                              
-                                                                          
-  
-
-export const VERSION = "0.8.1";
-
-const APP_PORTS                                                  = {
+const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
   1234: { app: "lm studio", probe: "/v1/models" },
   8188: { app: "comfyui", probe: "/system_stats" },
@@ -40,10 +23,7 @@ const APP_PORTS                                                  = {
   3306: { app: "mysql" },
 };
 
-function appFor(
-  command        ,
-  port        ,
-)                                  {
+function appFor(command, port) {
   const known = APP_PORTS[port];
   if (known) return known;
   const cmd = (command || "").toLowerCase();
@@ -68,7 +48,7 @@ function appFor(
   return { app: command || "unknown" };
 }
 
-function stripBrackets(address        )         {
+function stripBrackets(address) {
   address = address.trim();
   if (address.length >= 2 && address.startsWith("[") && address.endsWith("]")) {
     return address.slice(1, -1);
@@ -76,7 +56,7 @@ function stripBrackets(address        )         {
   return address;
 }
 
-function cleanAddress(address        )         {
+function cleanAddress(address) {
   address = stripBrackets(address);
   address = address.toLowerCase();
   // IPv4-mapped IPv6 loopback: ::ffff:127.0.0.1
@@ -85,8 +65,8 @@ function cleanAddress(address        )         {
   return address;
 }
 
-export function parseWindowsListeners(raw        )             {
-  const listeners             = [];
+export function parseWindowsListeners(raw) {
+  const listeners = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -111,14 +91,14 @@ export function parseWindowsListeners(raw        )             {
   return listeners;
 }
 
-export function parseListeners(raw        )             {
+export function parseListeners(raw) {
   // Windows Get-NetTCPConnection table (LocalAddress/LocalPort/OwningProcess)
   // has its own column layout — detect it before the lsof/ss heuristics.
   // Neither lsof nor ss output ever contains "OwningProcess".
   if (/LocalAddress/.test(raw) && /OwningProcess/.test(raw)) {
     return parseWindowsListeners(raw);
   }
-  const listeners             = [];
+  const listeners = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -161,10 +141,7 @@ export function parseListeners(raw        )             {
   return listeners;
 }
 
-export function classify(
-  address        ,
-  port        ,
-)                                              {
+export function classify(address, port) {
   if (!address || !Number.isInteger(port) || port < 1 || port > 65535)
     return "unknown";
   const a = cleanAddress(address);
@@ -181,14 +158,11 @@ export function classify(
   return "lan-visible";
 }
 
-export function fingerprint(
-  command        ,
-  port        ,
-)                                  {
+export function fingerprint(command, port) {
   return appFor(command, port);
 }
 
-function fixFor(app        , address        )         {
+function fixFor(app, address) {
   const lower = (app || "").toLowerCase();
   if (lower.includes("ollama"))
     return "OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)";
@@ -221,7 +195,7 @@ function fixFor(app        , address        )         {
   return `bind to 127.0.0.1 instead of <${address}>`;
 }
 
-function statusToProbe(status        )                 {
+function statusToProbe(status) {
   if (status >= 200 && status < 300) return "ok";
   // A redirect (usually to a login page) or an auth demand means the service
   // did not serve data without credentials — that is "protected", not "ok".
@@ -230,11 +204,7 @@ function statusToProbe(status        )                 {
   return "error";
 }
 
-async function probeOnce(
-  scheme        ,
-  port        ,
-  path        ,
-)                          {
+async function probeOnce(scheme, port, path) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1200);
   try {
@@ -255,10 +225,7 @@ async function probeOnce(
   }
 }
 
-export async function probeService(
-  port        ,
-  path        ,
-)                          {
+export async function probeService(port, path) {
   try {
     return await probeOnce("http", port, path);
   } catch (err) {
@@ -274,9 +241,9 @@ export async function probeService(
   }
 }
 
-export function dedupeListeners(listeners            )             {
-  const seen = new Set        ();
-  const out             = [];
+export function dedupeListeners(listeners) {
+  const seen = new Set();
+  const out = [];
   for (const l of listeners) {
     // IPv4 + IPv6 wildcard sockets for the same process/port are one exposure.
     const key = `${l.command}|${l.pid}|${l.port}|${classify(l.address, l.port)}`;
@@ -287,9 +254,8 @@ export function dedupeListeners(listeners            )             {
   return out;
 }
 
-export function sortEntries(entries         )          {
-  const rank = (c                         ) =>
-    c === "lan-visible" ? 0 : c === "loopback-only" ? 1 : 2;
+export function sortEntries(entries) {
+  const rank = (c) => (c === "lan-visible" ? 0 : c === "loopback-only" ? 1 : 2);
   return [...entries].sort(
     (a, b) =>
       rank(a.classification) - rank(b.classification) ||
@@ -298,13 +264,13 @@ export function sortEntries(entries         )          {
   );
 }
 
-export function hasExposure(entries         )          {
+export function hasExposure(entries) {
   return entries.some(
     (e) => e.classification === "lan-visible" && e.probe === "ok",
   );
 }
 
-export function exposureKeys(entries         )              {
+export function exposureKeys(entries) {
   return new Set(
     entries
       .filter((e) => e.classification === "lan-visible")
@@ -312,7 +278,7 @@ export function exposureKeys(entries         )              {
   );
 }
 
-export function diffNewExposures(prev         , next         )          {
+export function diffNewExposures(prev, next) {
   const seen = exposureKeys(prev);
   return next.filter(
     (e) =>
@@ -320,9 +286,9 @@ export function diffNewExposures(prev         , next         )          {
   );
 }
 
-export function parseHookInput(raw        )                              {
+export function parseHookInput(raw) {
   try {
-    const parsed = JSON.parse(raw)                                  ;
+    const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object") {
       return {
         toolName: typeof parsed.tool_name === "string" ? parsed.tool_name : "",
@@ -334,7 +300,7 @@ export function parseHookInput(raw        )                              {
   return null;
 }
 
-export function isShellToolName(toolName        )          {
+export function isShellToolName(toolName) {
   const t = (toolName || "").toLowerCase();
   // Empty/unknown tool names audit by default: warning late beats never.
   return (
@@ -346,10 +312,7 @@ export function isShellToolName(toolName        )          {
   );
 }
 
-export function hookDecision(
-  prev         ,
-  current         ,
-)                                                        {
+export function hookDecision(prev, current) {
   const fresh = diffNewExposures(prev, current);
   if (fresh.length === 0) return { blocked: false, fresh };
   const lines = fresh.map(
@@ -366,23 +329,7 @@ export function hookDecision(
   };
 }
 
-                             
-                       
-                            
-                              
-                               
-  
-
-                               
-                                                            
-                 
-  
-
-                            
-                                         
-                                                   
-
-export function interpretSelftest(probe               )                  {
+export function interpretSelftest(probe) {
   if (probe.childGotConnection) {
     return {
       status: "hijackable",
@@ -422,29 +369,37 @@ export function interpretSelftest(probe               )                  {
   };
 }
 
-                                                     
-
-export function parseFirewallState(raw        )                {
+export function parseFirewallState(raw) {
   const text = (raw || "").toLowerCase();
   if (!text.trim()) return "unknown";
-  // `socketfilterfw --getglobalstate` prints e.g. "State = 2". We read any
-  // explicit nonzero state as enabled and zero as disabled. Anything we
-  // cannot confidently interpret stays "unknown" rather than a guess —
-  // a wrong "off" on a security tool is worse than no answer.
-  if (/firewall is disabled/.test(text) || /state\s*=\s*0(?!\d)/.test(text)) {
+  // Sources: `socketfilterfw --getglobalstate` prints e.g. "State = 2"
+  // (nonzero = enabled, zero = disabled). `system_profiler
+  // SPFirewallDataType` prints a "Mode: Limit incoming connections..."
+  // line only when the application firewall has an active mode, plus
+  // explicit State lines. Anything we cannot confidently interpret
+  // stays "unknown" rather than a guess — a wrong "off" on a security
+  // tool is worse than no answer.
+  if (
+    /firewall is disabled/.test(text) ||
+    /state\s*=\s*0(?!\d)/.test(text) ||
+    /state:\s*off\b/.test(text) ||
+    /firewall:\s*off\b/.test(text)
+  ) {
     return "off";
   }
-  if (/firewall is enabled/.test(text) || /state\s*=\s*[1-9]\d*/.test(text)) {
+  if (
+    /firewall is enabled/.test(text) ||
+    /state\s*=\s*[1-9]\d*/.test(text) ||
+    /state:\s*(on|enabled)\b/.test(text) ||
+    /\bmode:\s*(limit incoming|block all|allow all)/.test(text)
+  ) {
     return "on";
   }
   return "unknown";
 }
 
-export function renderText(
-  entries         ,
-  firewall                = "unknown",
-)         {
-  const lines           = ["# lanleak — what your laptop is serving"];
+export function renderText(entries, firewall = "unknown") {
+  const lines = ["# lanleak — what your laptop is serving"];
   if (firewall !== "unknown") lines.push(`  firewall: ${firewall}`);
   for (const e of entries) {
     lines.push(
@@ -462,11 +417,7 @@ export function renderText(
   return lines.join("\n");
 }
 
-export function renderJson(
-  entries         ,
-  version        ,
-  firewall                = "unknown",
-)         {
+export function renderJson(entries, version, firewall = "unknown") {
   return JSON.stringify(
     {
       version,
@@ -494,11 +445,7 @@ export function renderJson(
   );
 }
 
-export function renderSarif(
-  entries         ,
-  version        ,
-  firewall                = "unknown",
-)         {
+export function renderSarif(entries, version, firewall = "unknown") {
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
@@ -574,7 +521,7 @@ export function renderSarif(
   return JSON.stringify(sarif, null, 2);
 }
 
-export function renderCard(entries         , version        )         {
+export function renderCard(entries, version) {
   // Counts only, by construction: no addresses, ports, PIDs, or app names
   // are ever interpolated into the card, so it is safe to share publicly.
   const total = entries.length;
@@ -584,7 +531,7 @@ export function renderCard(entries         , version        )         {
   const noAuth = entries.filter(
     (e) => e.classification === "lan-visible" && e.probe === "ok",
   ).length;
-  const stat = (x        , value        , color        , label        ) =>
+  const stat = (x, value, color, label) =>
     `<text x="${x}" y="212" font-family="monospace" font-size="76" font-weight="bold" fill="${color}">${value}</text>` +
     `<text x="${x}" y="250" font-family="monospace" font-size="18" fill="#94a3b8">${label}</text>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="880" height="360" viewBox="0 0 880 360" role="img" aria-label="lanleak audit counts">
@@ -598,7 +545,7 @@ export function renderCard(entries         , version        )         {
 </svg>`;
 }
 
-function execOut(cmd        )         {
+function execOut(cmd) {
   try {
     return execSync(cmd, {
       encoding: "utf8",
@@ -608,7 +555,7 @@ function execOut(cmd        )         {
     // lsof/ss/PowerShell can exit non-zero while still printing a usable
     // dump — use it. With no output at all, fail loudly instead of
     // reporting "0 listeners".
-    const out = (err                               )?.stdout;
+    const out = err?.stdout;
     if (typeof out === "string" && out.trim()) return out;
     throw new Error(
       `could not list listening ports (${cmd.split(" ")[0]} failed)`,
@@ -616,7 +563,7 @@ function execOut(cmd        )         {
   }
 }
 
-function runListPorts()         {
+function runListPorts() {
   if (process.platform === "darwin") {
     return execOut("lsof -nP -iTCP -sTCP:LISTEN");
   }
@@ -628,30 +575,49 @@ function runListPorts()         {
   return execOut("ss -Htlnpe");
 }
 
-export function firewallState()                {
+let cachedFirewallState = null;
+
+export function firewallState() {
+  // Memoized per process: system_profiler can take seconds, and watch mode
+  // re-audits every few seconds. A mid-watch firewall toggle is not picked
+  // up until restart — acceptable; ports are what watch tracks.
+  if (cachedFirewallState !== null) return cachedFirewallState;
+  cachedFirewallState = detectFirewallState();
+  return cachedFirewallState;
+}
+
+function detectFirewallState() {
   if (process.platform !== "darwin") return "unknown";
+  // Primary: socketfilterfw (fast, direct). Absent on some macOS installs.
   try {
     const out = execSync("/usr/libexec/socketfilterfw --getglobalstate", {
       encoding: "utf8",
       timeout: 3000,
       stdio: ["ignore", "pipe", "ignore"],
     });
-    return parseFirewallState(out);
+    const state = parseFirewallState(out);
+    if (state !== "unknown") return state;
   } catch (err) {
-    const out = (err                               )?.stdout;
+    const out = err?.stdout;
     if (typeof out === "string" && out.trim()) {
-      return parseFirewallState(out);
+      const state = parseFirewallState(out);
+      if (state !== "unknown") return state;
     }
-    // Binary absent or failed (e.g. newer macOS without socketfilterfw):
-    // report unknown, never guess.
+  }
+  // Fallback: system_profiler (slower, but present where socketfilterfw is not).
+  try {
+    const out = execSync("system_profiler SPFirewallDataType", {
+      encoding: "utf8",
+      timeout: 15000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return parseFirewallState(out);
+  } catch {
     return "unknown";
   }
 }
 
-export async function audit()           
-                   
-                          
-   {
+export async function audit() {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
   const entries = await Promise.all(
@@ -666,7 +632,7 @@ export async function audit()
         command: l.command,
         classification: classify(l.address, l.port),
         probe: state,
-      }         ;
+      };
     }),
   );
   return { entries: sortEntries(entries), firewall: firewallState() };
@@ -696,7 +662,7 @@ server.listen(port, "127.0.0.1", () => {
 });
 `;
 
-export async function runKernelSelftest()                          {
+export async function runKernelSelftest() {
   if (process.platform !== "linux") {
     return {
       applicable: false,
@@ -711,7 +677,7 @@ export async function runKernelSelftest()                          {
     parentGotConnection = true;
     sock.destroy();
   });
-  await new Promise      ((resolve, reject) => {
+  await new Promise((resolve, reject) => {
     dummy.once("error", reject);
     dummy.listen(0, "0.0.0.0", () => resolve());
   });
@@ -738,14 +704,14 @@ export async function runKernelSelftest()                          {
     );
     let buf = "";
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk        ) => {
+    child.stdout.on("data", (chunk) => {
       buf += chunk;
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
       for (const line of lines) {
         if (!line.trim()) continue;
         try {
-          const msg = JSON.parse(line)                     ;
+          const msg = JSON.parse(line);
           if (msg.type === "listening") childBindOk = true;
           else if (msg.type === "connection") childGotConnection = true;
           else if (msg.type === "bind-error") childBindRefused = true;
@@ -764,7 +730,7 @@ export async function runKernelSelftest()                          {
       await new Promise((r) => setTimeout(r, 25));
     }
     if (childBindOk) {
-      await new Promise      ((resolve) => {
+      await new Promise((resolve) => {
         const sock = net.connect(port, "127.0.0.1", () => {
           sock.destroy();
           resolve();
@@ -813,9 +779,7 @@ Usage:
 Everything is local: the audit reads your own listening ports and probes them on loopback.
 `;
 
-export async function main(
-  argv           = process.argv.slice(2),
-)                {
+export async function main(argv = process.argv.slice(2)) {
   const known = new Set([
     "--help",
     "-h",

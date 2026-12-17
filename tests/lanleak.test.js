@@ -6,7 +6,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import http from "node:http";
-                                            
+
 import {
   parseListeners,
   parseWindowsListeners,
@@ -45,7 +45,7 @@ function fixtureEntries() {
     pid: l.pid,
     command: l.command,
     classification: classify(l.address, l.port),
-    probe: "skipped"         ,
+    probe: "skipped",
   }));
 }
 
@@ -202,24 +202,23 @@ describe("dedupeListeners", () => {
 });
 
 describe("sortEntries + hasExposure", () => {
-  const entry = (over                         ) =>
-    ({
-      app: "x",
-      address: "*",
-      port: 1000,
-      pid: "1",
-      command: "x",
-      classification: "lan-visible",
-      probe: "skipped",
-      ...over,
-    })         ;
+  const entry = (over) => ({
+    app: "x",
+    address: "*",
+    port: 1000,
+    pid: "1",
+    command: "x",
+    classification: "lan-visible",
+    probe: "skipped",
+    ...over,
+  });
 
   it("sorts LAN-visible first, then by port", () => {
     const sorted = sortEntries([
       entry({ classification: "loopback-only", port: 100 }),
       entry({ classification: "lan-visible", port: 200 }),
       entry({ classification: "lan-visible", port: 50 }),
-    ])                                                         ;
+    ]);
     assert.deepEqual(
       sorted.map((e) => e.port),
       [50, 200, 100],
@@ -247,23 +246,20 @@ describe("sortEntries + hasExposure", () => {
 });
 
 describe("diffNewExposures (watch)", () => {
-  const entry = (over                         ) =>
-    ({
-      app: "ollama",
-      address: "*",
-      port: 11434,
-      pid: "1",
-      command: "ollama",
-      classification: "lan-visible",
-      probe: "ok",
-      ...over,
-    })         ;
+  const entry = (over) => ({
+    app: "ollama",
+    address: "*",
+    port: 11434,
+    pid: "1",
+    command: "ollama",
+    classification: "lan-visible",
+    probe: "ok",
+    ...over,
+  });
 
   it("flags a brand-new LAN-visible listener", () => {
-    const fresh = diffNewExposures([], [entry({})])                
-                  
-                   
-       ;
+    const fresh = diffNewExposures([], [entry({})]);
+
     assert.equal(fresh.length, 1);
     assert.equal(fresh[0].app, "ollama");
     assert.equal(fresh[0].port, 11434);
@@ -284,22 +280,15 @@ describe("diffNewExposures (watch)", () => {
 });
 
 describe("probeService (loopback integration)", () => {
-  async function withServer(
-    handler                      ,
-    fn                                 ,
-  ) {
+  async function withServer(handler, fn) {
     const server = http.createServer(handler);
-    await new Promise      ((resolve) =>
-      server.listen(0, "127.0.0.1", resolve),
-    );
-    const port = (server.address()               ).port;
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
     try {
       await fn(port);
     } finally {
-      (
-        server                                                   
-      ).closeAllConnections?.();
-      await new Promise      ((resolve) => server.close(() => resolve()));
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(() => resolve()));
     }
   }
 
@@ -364,11 +353,9 @@ describe("probeService (loopback integration)", () => {
 
   it("reports refused on a closed port", async () => {
     const server = http.createServer((_req, res) => res.end("ok"));
-    await new Promise      ((resolve) =>
-      server.listen(0, "127.0.0.1", resolve),
-    );
-    const port = (server.address()               ).port;
-    await new Promise      ((resolve) => server.close(() => resolve()));
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    await new Promise((resolve) => server.close(() => resolve()));
     assert.equal(await probeService(port, "/"), "refused");
   });
 });
@@ -395,8 +382,8 @@ describe("renderText", () => {
         port: 11434,
         pid: "1",
         command: "ollama",
-        classification: "lan-visible"         ,
-        probe: "ok"         ,
+        classification: "lan-visible",
+        probe: "ok",
       },
       {
         app: "rapportd",
@@ -404,8 +391,8 @@ describe("renderText", () => {
         port: 50863,
         pid: "2",
         command: "rapportd",
-        classification: "loopback-only"         ,
-        probe: "skipped"         ,
+        classification: "loopback-only",
+        probe: "skipped",
       },
     ];
     const out = renderText(entries);
@@ -422,8 +409,8 @@ describe("renderText", () => {
         port: 5432,
         pid: "9",
         command: "postgres",
-        classification: "lan-visible"         ,
-        probe: "skipped"         ,
+        classification: "lan-visible",
+        probe: "skipped",
       },
     ];
     const out = renderText(entries);
@@ -455,8 +442,8 @@ describe("renderJson", () => {
         port: 11434,
         pid: "1",
         command: "ollama",
-        classification: "lan-visible"         ,
-        probe: "ok"         ,
+        classification: "lan-visible",
+        probe: "ok",
       },
       {
         app: "ollama",
@@ -464,8 +451,8 @@ describe("renderJson", () => {
         port: 63635,
         pid: "1",
         command: "ollama",
-        classification: "loopback-only"         ,
-        probe: "ok"         ,
+        classification: "loopback-only",
+        probe: "ok",
       },
     ];
     const parsed = JSON.parse(renderJson(entries, VERSION));
@@ -527,17 +514,16 @@ describe("parseWindowsListeners + parseListeners dispatch (Windows)", () => {
 });
 
 describe("agent hook helpers", () => {
-  const entry = (over                         ) =>
-    ({
-      app: "ollama",
-      address: "*",
-      port: 11434,
-      pid: "1",
-      command: "ollama",
-      classification: "lan-visible",
-      probe: "ok",
-      ...over,
-    })         ;
+  const entry = (over) => ({
+    app: "ollama",
+    address: "*",
+    port: 11434,
+    pid: "1",
+    command: "ollama",
+    classification: "lan-visible",
+    probe: "ok",
+    ...over,
+  });
 
   it("parseHookInput extracts tool_name and tolerates junk", () => {
     assert.deepEqual(parseHookInput('{"tool_name":"Bash"}'), {
@@ -587,7 +573,7 @@ describe("agent hook helpers", () => {
 describe("agent hook script (spawn)", () => {
   const hookPath = join(repo, "hooks", "lanleak-posttooluse.js");
 
-  function runHook(state        , input        ) {
+  function runHook(state, input) {
     return execFileSync(process.execPath, [hookPath], {
       encoding: "utf8",
       input,
@@ -624,14 +610,13 @@ describe("agent hook script (spawn)", () => {
 });
 
 describe("interpretSelftest (kernel two-bind decisions)", () => {
-  const probe = (over                         ) =>
-    ({
-      childBindOk: false,
-      childBindRefused: false,
-      childGotConnection: false,
-      parentGotConnection: false,
-      ...over,
-    })         ;
+  const probe = (over) => ({
+    childBindOk: false,
+    childBindRefused: false,
+    childGotConnection: false,
+    parentGotConnection: false,
+    ...over,
+  });
 
   it("hijackable when the second bind wins loopback delivery", () => {
     const v = interpretSelftest(
@@ -742,20 +727,37 @@ describe("firewall state (best-effort)", () => {
     const fallback = JSON.parse(renderSarif(fixtureEntries(), VERSION));
     assert.equal(fallback.runs[0].properties.firewall, "unknown");
   });
+
+  it("parseFirewallState reads system_profiler Mode lines as on", () => {
+    // Shape captured live from `system_profiler SPFirewallDataType`.
+    const sample = [
+      "Firewall:",
+      "",
+      "    Firewall Settings:",
+      "",
+      "      Mode: Limit incoming connections to specific services and applications",
+      "      Firewall Logging: No",
+      "      Stealth Mode: No",
+    ].join("\n");
+    assert.equal(parseFirewallState(sample), "on");
+  });
+
+  it("parseFirewallState reads an explicit off state", () => {
+    assert.equal(parseFirewallState("Firewall:\n\n    State: Off\n"), "off");
+  });
 });
 
 describe("renderCard", () => {
-  const entry = (over                         ) =>
-    ({
-      app: "x",
-      address: "*",
-      port: 1000,
-      pid: "1",
-      command: "x",
-      classification: "lan-visible",
-      probe: "skipped",
-      ...over,
-    })         ;
+  const entry = (over) => ({
+    app: "x",
+    address: "*",
+    port: 1000,
+    pid: "1",
+    command: "x",
+    classification: "lan-visible",
+    probe: "skipped",
+    ...over,
+  });
 
   it("shows counts only — no addresses, ports, or app names", () => {
     const entries = [
@@ -798,17 +800,16 @@ describe("renderCard", () => {
 });
 
 describe("renderSarif", () => {
-  const entry = (over                         ) =>
-    ({
-      app: "x",
-      address: "*",
-      port: 1000,
-      pid: "1",
-      command: "x",
-      classification: "lan-visible",
-      probe: "skipped",
-      ...over,
-    })         ;
+  const entry = (over) => ({
+    app: "x",
+    address: "*",
+    port: 1000,
+    pid: "1",
+    command: "x",
+    classification: "lan-visible",
+    probe: "skipped",
+    ...over,
+  });
 
   it("produces a valid SARIF 2.1.0 document with consistent counts", () => {
     const entries = [
@@ -845,24 +846,16 @@ describe("renderSarif", () => {
     const driver = doc.runs[0].tool.driver;
     assert.equal(driver.name, "lanleak");
     assert.equal(driver.version, VERSION);
-    const ruleIds = driver.rules.map((r                ) => r.id);
+    const ruleIds = driver.rules.map((r) => r.id);
     assert.deepEqual(ruleIds.sort(), ["LAN-001", "LAN-002"]);
 
     const results = doc.runs[0].results;
     // Counts consistent: only LAN-visible entries become results —
     // 1 error (LAN-001, no-auth) + 1 warning (LAN-002). Loopback: none.
     assert.equal(results.length, 2);
-    assert.equal(
-      results.filter((r                   ) => r.level === "error").length,
-      1,
-    );
-    assert.equal(
-      results.filter((r                   ) => r.level === "warning").length,
-      1,
-    );
-    const exposed = results.find(
-      (r                    ) => r.ruleId === "LAN-001",
-    );
+    assert.equal(results.filter((r) => r.level === "error").length, 1);
+    assert.equal(results.filter((r) => r.level === "warning").length, 1);
+    const exposed = results.find((r) => r.ruleId === "LAN-001");
     assert.ok(exposed);
     assert.match(exposed.message.text, /OLLAMA_HOST=127\.0\.0\.1/);
     assert.equal(exposed.properties.port, 11434);
@@ -871,9 +864,7 @@ describe("renderSarif", () => {
       exposed.locations[0].physicalLocation.artifactLocation.uri,
       /tcp:\/\/127\.0\.0\.1:11434\//,
     );
-    const warned = results.find(
-      (r                    ) => r.ruleId === "LAN-002",
-    );
+    const warned = results.find((r) => r.ruleId === "LAN-002");
     assert.ok(warned);
     assert.equal(warned.properties.port, 8188);
   });
