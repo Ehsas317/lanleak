@@ -12,6 +12,7 @@ import {
   fingerprint,
   renderText,
   renderJson,
+  renderSarif,
   renderCard,
   probeService,
   dedupeListeners,
@@ -518,6 +519,105 @@ describe("renderCard", () => {
   });
 });
 
+describe("renderSarif", () => {
+  const entry = (over: Record<string, unknown>) =>
+    ({
+      app: "x",
+      address: "*",
+      port: 1000,
+      pid: "1",
+      command: "x",
+      classification: "lan-visible",
+      probe: "skipped",
+      ...over,
+    }) as never;
+
+  it("produces a valid SARIF 2.1.0 document with consistent counts", () => {
+    const entries = [
+      entry({
+        app: "ollama",
+        command: "ollama",
+        address: "*",
+        port: 11434,
+        pid: "42",
+        probe: "ok",
+      }),
+      entry({
+        app: "comfyui",
+        command: "comfyui",
+        address: "0.0.0.0",
+        port: 8188,
+        pid: "43",
+        probe: "protected",
+      }),
+      entry({
+        app: "ollama",
+        command: "ollama",
+        address: "127.0.0.1",
+        port: 63635,
+        pid: "42",
+        classification: "loopback-only",
+        probe: "ok",
+      }),
+    ];
+    const doc = JSON.parse(renderSarif(entries, VERSION));
+    assert.equal(doc.version, "2.1.0");
+    assert.match(doc.$schema, /sarif-2\.1\.0/);
+    assert.equal(doc.runs.length, 1);
+    const driver = doc.runs[0].tool.driver;
+    assert.equal(driver.name, "lanleak");
+    assert.equal(driver.version, VERSION);
+    const ruleIds = driver.rules.map((r: { id: string }) => r.id);
+    assert.deepEqual(ruleIds.sort(), ["LAN-001", "LAN-002"]);
+
+    const results = doc.runs[0].results;
+    // Counts consistent: only LAN-visible entries become results —
+    // 1 error (LAN-001, no-auth) + 1 warning (LAN-002). Loopback: none.
+    assert.equal(results.length, 2);
+    assert.equal(
+      results.filter((r: { level: string }) => r.level === "error").length,
+      1,
+    );
+    assert.equal(
+      results.filter((r: { level: string }) => r.level === "warning").length,
+      1,
+    );
+    const exposed = results.find(
+      (r: { ruleId: string }) => r.ruleId === "LAN-001",
+    );
+    assert.ok(exposed);
+    assert.match(exposed.message.text, /OLLAMA_HOST=127\.0\.0\.1/);
+    assert.equal(exposed.properties.port, 11434);
+    assert.equal(exposed.properties.app, "ollama");
+    assert.match(
+      exposed.locations[0].physicalLocation.artifactLocation.uri,
+      /tcp:\/\/127\.0\.0\.1:11434\//,
+    );
+    const warned = results.find(
+      (r: { ruleId: string }) => r.ruleId === "LAN-002",
+    );
+    assert.ok(warned);
+    assert.equal(warned.properties.port, 8188);
+  });
+
+  it("emits an empty results array for a clean audit", () => {
+    const doc = JSON.parse(
+      renderSarif(
+        [
+          entry({
+            classification: "loopback-only",
+            address: "127.0.0.1",
+            probe: "ok",
+          }),
+        ],
+        VERSION,
+      ),
+    );
+    assert.deepEqual(doc.runs[0].results, []);
+    assert.equal(doc.runs[0].tool.driver.rules.length, 2);
+  });
+});
+
 describe("CLI", () => {
   it("--help prints Usage and exits 0", () => {
     const out = execFileSync(
@@ -545,5 +645,16 @@ describe("CLI", () => {
     );
     assert.match(out, /<svg/);
     assert.match(out, /LISTENERS/);
+  });
+
+  it("--sarif prints parseable SARIF 2.1.0", () => {
+    const out = execFileSync(
+      process.execPath,
+      [join(repo, "src", "lanleak.ts"), "--sarif"],
+      { encoding: "utf8", timeout: 30000 },
+    );
+    const doc = JSON.parse(out);
+    assert.equal(doc.version, "2.1.0");
+    assert.ok(Array.isArray(doc.runs[0].results));
   });
 });

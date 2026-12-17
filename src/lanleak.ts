@@ -26,7 +26,7 @@ type Entry = {
   probe: "ok" | "protected" | "refused" | "timeout" | "skipped" | "error";
 };
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 
 const APP_PORTS: Record<number, { app: string; probe?: string }> = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -332,6 +332,81 @@ export function renderJson(entries: Entry[], version: string): string {
   );
 }
 
+export function renderSarif(entries: Entry[], version: string): string {
+  const sarif = {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "lanleak",
+            version,
+            rules: [
+              {
+                id: "LAN-001",
+                name: "LanVisibleNoAuth",
+                shortDescription: {
+                  text: "LAN-visible service answers with no authentication",
+                },
+                fullDescription: {
+                  text: "A service bound beyond loopback answered a credential-free probe on 127.0.0.1. Anyone on the same network can use it without a password.",
+                },
+                defaultConfiguration: { level: "error" },
+              },
+              {
+                id: "LAN-002",
+                name: "LanVisible",
+                shortDescription: {
+                  text: "Service is visible on the LAN",
+                },
+                fullDescription: {
+                  text: "A service is bound beyond loopback. It may require credentials (the probe did not succeed without them), but it is reachable by anyone on the same network.",
+                },
+                defaultConfiguration: { level: "warning" },
+              },
+            ],
+          },
+        },
+        results: entries
+          .filter((e) => e.classification === "lan-visible")
+          .map((e) => {
+            const exposed = e.probe === "ok";
+            return {
+              ruleId: exposed ? "LAN-001" : "LAN-002",
+              level: exposed ? "error" : "warning",
+              message: {
+                text:
+                  `${e.app} listening on ${e.address}:${e.port} is LAN-visible` +
+                  (exposed ? " and answers with no authentication" : "") +
+                  `. Fix: ${fixFor(e.app, e.address)}`,
+              },
+              locations: [
+                {
+                  physicalLocation: {
+                    artifactLocation: {
+                      uri: `tcp://127.0.0.1:${e.port}/`,
+                    },
+                  },
+                },
+              ],
+              properties: {
+                app: e.app,
+                address: e.address,
+                port: e.port,
+                pid: e.pid,
+                command: e.command,
+                classification: e.classification,
+                probe: e.probe,
+              },
+            };
+          }),
+      },
+    ],
+  };
+  return JSON.stringify(sarif, null, 2);
+}
+
 export function renderCard(entries: Entry[], version: string): string {
   // Counts only, by construction: no addresses, ports, PIDs, or app names
   // are ever interpolated into the card, so it is safe to share publicly.
@@ -407,6 +482,7 @@ const USAGE = `lanleak — what is your laptop serving to the café Wi-Fi?
 Usage:
   node src/lanleak.ts            run the audit and print a report
   node src/lanleak.ts --json     run the audit and print JSON
+  node src/lanleak.ts --sarif    print SARIF 2.1.0 (for code-scanning upload)
   node src/lanleak.ts --strict   exit 1 if any LAN-visible service answers with no auth
   node src/lanleak.ts card       print a counts-only SVG share card
   node src/lanleak.ts watch      watch for new LAN-visible listeners (Ctrl+C to stop)
@@ -425,6 +501,7 @@ export async function main(
     "--version",
     "--json",
     "-j",
+    "--sarif",
     "--strict",
     "card",
     "watch",
@@ -433,6 +510,7 @@ export async function main(
   const help = args.includes("--help") || args.includes("-h");
   const version = args.includes("--version");
   const json = args.includes("--json") || args.includes("-j");
+  const sarif = args.includes("--sarif");
   const strict = args.includes("--strict");
   const card = args.includes("card");
   const watch = args.includes("watch");
@@ -484,7 +562,8 @@ export async function main(
       console.log(renderCard(entries, VERSION));
       return;
     }
-    if (json) console.log(renderJson(entries, VERSION));
+    if (sarif) console.log(renderSarif(entries, VERSION));
+    else if (json) console.log(renderJson(entries, VERSION));
     else console.log(renderText(entries));
     if (strict && hasExposure(entries)) process.exitCode = 1;
   } catch (err) {

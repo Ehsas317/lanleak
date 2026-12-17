@@ -19,6 +19,7 @@ Your laptop is serving more than you think. One command shows every port your AI
 ```
 node bin/lanleak.js            # audit (text report)
 node bin/lanleak.js --json     # audit (JSON)
+node bin/lanleak.js --sarif    # SARIF 2.1.0 for code-scanning upload (GitHub etc.)
 node bin/lanleak.js --strict   # exit 1 if any LAN-visible service answers with no auth
 node bin/lanleak.js card       # counts-only SVG share card (safe to post)
 node bin/lanleak.js watch      # watch for new LAN-visible listeners (Ctrl+C to stop)
