@@ -268,7 +268,7 @@ describe("sortEntries + hasExposure", () => {
     assert.equal(sorted[0].classification, "lan-visible");
   });
 
-  it("hasExposure requires LAN-visible AND probe ok", () => {
+  it("hasExposure requires LAN-visible AND probe unauthenticated", () => {
     assert.equal(
       hasExposure([
         entry({ classification: "lan-visible", probe: "unauthenticated" }),
