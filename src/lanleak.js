@@ -13,7 +13,7 @@ import http from "node:http";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.20.0";
+export const VERSION = "0.20.1";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -225,19 +225,21 @@ export function probeHostFor(address) {
   return a;
 }
 
-
 async function probeOnce(scheme, port, path, host) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1200);
   try {
-    const res = await fetch(`${scheme}://${host.includes(":") ? "[" + host + "]" : host}:${port}${path}`, {
-      method: "GET",
-      signal: controller.signal,
-      headers: { Accept: "application/json" },
-      // Never follow redirects: following a 302 to a login page would read
-      // as "answered with no auth" — the exact false positive we must avoid.
-      redirect: "manual",
-    });
+    const res = await fetch(
+      `${scheme}://${host.includes(":") ? "[" + host + "]" : host}:${port}${path}`,
+      {
+        method: "GET",
+        signal: controller.signal,
+        headers: { Accept: "application/json" },
+        // Never follow redirects: following a 302 to a login page would read
+        // as "answered with no auth" — the exact false positive we must avoid.
+        redirect: "manual",
+      },
+    );
     const state = statusToProbe(res.status);
     // Headers answered the question; don't download bodies, free the socket.
     res.body?.cancel().catch(() => {});
@@ -471,7 +473,12 @@ export function renderText(entries, firewall = "unknown", policy = null) {
   return lines.join("\n");
 }
 
-export function renderJson(entries, version, firewall = "unknown", policy = null) {
+export function renderJson(
+  entries,
+  version,
+  firewall = "unknown",
+  policy = null,
+) {
   return JSON.stringify(
     {
       version,
@@ -626,7 +633,6 @@ export function renderPrometheus(entries, version, firewall = "unknown") {
   return lines.join("\n") + "\n";
 }
 
-
 export function renderCard(entries, version) {
   // Counts only, by construction: no addresses, ports, PIDs, or app names
   // are ever interpolated into the card, so it is safe to share publicly.
@@ -758,9 +764,12 @@ export function parseIgnorePatterns(text) {
 export function applyIgnoreList(entries, patterns) {
   if (!patterns || patterns.length === 0) return entries;
   return entries.filter((e) => {
-    const haystacks = [e.app || "", e.command || "", e.container || "", e.interface || ""].map(
-      (s) => s.toLowerCase(),
-    );
+    const haystacks = [
+      e.app || "",
+      e.command || "",
+      e.container || "",
+      e.interface || "",
+    ].map((s) => s.toLowerCase());
     return !patterns.some((p) => {
       const nameOk =
         !p.name || haystacks.some((h) => h.includes(p.name.toLowerCase()));
@@ -914,7 +923,6 @@ export function evaluateChecks(input) {
   return check ? [check(input)] : [];
 }
 
-
 export function evaluatePolicy(entries, allowPatterns) {
   const lanVisible = (entries || []).filter(
     (e) => e.classification === "lan-visible",
@@ -926,7 +934,6 @@ export function evaluatePolicy(entries, allowPatterns) {
     lanVisibleCount: lanVisible.length,
   };
 }
-
 
 export function probeWithHostHeader(port, path, connectHost, hostHeader) {
   return new Promise((resolve) => {
@@ -1009,7 +1016,6 @@ export function evaluateHostCheck(input) {
   };
 }
 
-
 export function parseInterfaceAddrs(raw) {
   const map = {};
   let current = null;
@@ -1058,26 +1064,39 @@ function interfaceAddrs() {
   }
 }
 
-
 export async function audit(opts = {}) {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
-  const foreignHost = "lanleak-host-check-" + Math.random().toString(36).slice(2, 8) + ".invalid";
+  const foreignHost =
+    "lanleak-host-check-" + Math.random().toString(36).slice(2, 8) + ".invalid";
   const entries = await Promise.all(
     listeners.map(async (l) => {
       const { app, probe } = fingerprint(l.command, l.port);
       const probeHost = probe ? probeHostFor(l.address) : null;
-      const state = probe && probeHost ? await probeService(l.port, probe, probeHost) : "skipped";
+      const state =
+        probe && probeHost
+          ? await probeService(l.port, probe, probeHost)
+          : "skipped";
       const hostCheck =
         opts.checkHostHeader && probe && probeHost && state === "ok"
           ? evaluateHostCheck({
               legitProbe: state,
-              foreignStatus: await probeWithHostHeader(l.port, probe, probeHost, foreignHost),
+              foreignStatus: await probeWithHostHeader(
+                l.port,
+                probe,
+                probeHost,
+                foreignHost,
+              ),
               foreignHost,
               target: `${probeHost}:${l.port}`,
             })
           : null;
-      const checks = evaluateChecks({ app, probe: state, probeHost, port: l.port });
+      const checks = evaluateChecks({
+        app,
+        probe: state,
+        probeHost,
+        port: l.port,
+      });
       return {
         app,
         address: l.address,
@@ -1402,6 +1421,9 @@ export async function runMcpServer(
   auditFn = audit,
   selftestFn = runKernelSelftest,
 ) {
+  // Client disconnect mid-response closes our stdout pipe; exit cleanly
+  // instead of crashing on the unhandled EPIPE.
+  process.stdout.on("error", () => process.exit(0));
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of rl) {
     if (!line.trim()) continue;
@@ -1615,8 +1637,13 @@ export async function main(argv = process.argv.slice(2)) {
       }
       return;
     }
-    const { entries, firewall } = await audit({ ignore: ignorePatterns, checkHostHeader });
-    const policy = policyPatterns ? evaluatePolicy(entries, policyPatterns) : null;
+    const { entries, firewall } = await audit({
+      ignore: ignorePatterns,
+      checkHostHeader,
+    });
+    const policy = policyPatterns
+      ? evaluatePolicy(entries, policyPatterns)
+      : null;
     if (watch) {
       const lanCount = entries.filter(
         (e) => e.classification === "lan-visible",
@@ -1628,7 +1655,10 @@ export async function main(argv = process.argv.slice(2)) {
       let prev = entries;
       const tick = async () => {
         try {
-          const { entries: cur } = await audit({ ignore: ignorePatterns, checkHostHeader });
+          const { entries: cur } = await audit({
+            ignore: ignorePatterns,
+            checkHostHeader,
+          });
           for (const e of diffNewExposures(prev, cur)) {
             console.log(
               `NEW EXPOSURE: ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} — fix: ${fixFor(e.app, e.address)}`,
@@ -1651,7 +1681,8 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     if (sarif) console.log(renderSarif(entries, VERSION, firewall));
-    else if (prometheus) console.log(renderPrometheus(entries, VERSION, firewall));
+    else if (prometheus)
+      console.log(renderPrometheus(entries, VERSION, firewall));
     else if (json) console.log(renderJson(entries, VERSION, firewall, policy));
     else console.log(renderText(entries, firewall, policy));
     if (strict && hasExposure(entries)) process.exitCode = 1;

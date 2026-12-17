@@ -7,6 +7,13 @@ the scheme in [VERSIONING.md](VERSIONING.md).
 Git history begins at 0.3.0 — versions 0.1.x–0.2.x were built before the
 repository existed and survive only as npm-registry history.
 
+## [0.20.1] - 2026-12-17
+
+### Fixed
+
+- MCP server no longer crashes with an unhandled EPIPE when the client
+  disconnects mid-response; it exits cleanly (code 0) instead.
+
 ## [0.20.0] - 2026-12-17
 
 ### Added

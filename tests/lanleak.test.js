@@ -10,7 +10,7 @@ import {
 import { tmpdir, networkInterfaces } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync, execSync, spawnSync } from "node:child_process";
+import { execFileSync, execSync, spawnSync, spawn } from "node:child_process";
 import http from "node:http";
 
 import {
@@ -1064,6 +1064,30 @@ describe("MCP server", () => {
     } else {
       assert.equal(typeof selftest.reason, "string");
     }
+  });
+
+  it("client disconnect mid-response does not crash the server", async () => {
+    const child = spawn(process.execPath, [
+      join(repo, "src", "lanleak.js"),
+      "mcp",
+    ]);
+    const exit = new Promise((resolve) => child.on("exit", resolve));
+    child.stdout.on("error", () => {});
+    child.stderr.on("error", () => {});
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "lanleak_audit", arguments: {} },
+      }) + "\n",
+    );
+    // Vanish while the (slow) audit is still running: the server's next
+    // stdout write hits a dead pipe and must exit cleanly, not crash.
+    child.stdout.destroy();
+    child.stdin.end();
+    const code = await exit;
+    assert.equal(code, 0, "server must exit cleanly when the client vanishes");
   });
 });
 
