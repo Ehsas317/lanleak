@@ -12,7 +12,7 @@ import net from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.16.0";
+export const VERSION = "0.16.1";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -206,11 +206,30 @@ function statusToProbe(status) {
   return "error";
 }
 
-async function probeOnce(scheme, port, path) {
+export function probeHostFor(address) {
+  const a = cleanAddress(address || "");
+  if (
+    a === "" ||
+    a === "localhost" ||
+    a === "::1" ||
+    a === "127.0.0.1" ||
+    a.startsWith("127.") ||
+    a === "*" ||
+    a === "0.0.0.0" ||
+    a === "::"
+  ) {
+    return "127.0.0.1";
+  }
+  if (a.includes("%")) return null; // IPv6 zone ids cannot be probed safely
+  return a;
+}
+
+
+async function probeOnce(scheme, port, path, host) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1200);
   try {
-    const res = await fetch(`${scheme}://127.0.0.1:${port}${path}`, {
+    const res = await fetch(`${scheme}://${host.includes(":") ? "[" + host + "]" : host}:${port}${path}`, {
       method: "GET",
       signal: controller.signal,
       headers: { Accept: "application/json" },
@@ -227,15 +246,15 @@ async function probeOnce(scheme, port, path) {
   }
 }
 
-export async function probeService(port, path) {
+export async function probeService(port, path, host = "127.0.0.1") {
   try {
-    return await probeOnce("http", port, path);
+    return await probeOnce("http", port, path, host);
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") return "timeout";
     // A TLS-only service resets/closes an HTTP probe connection. Retry once
     // over HTTPS before reporting the port as refused.
     try {
-      return await probeOnce("https", port, path);
+      return await probeOnce("https", port, path, host);
     } catch (err2) {
       if (err2 instanceof Error && err2.name === "AbortError") return "timeout";
       return "refused";
@@ -834,7 +853,8 @@ export async function audit(opts = {}) {
   const entries = await Promise.all(
     listeners.map(async (l) => {
       const { app, probe } = fingerprint(l.command, l.port);
-      const state = probe ? await probeService(l.port, probe) : "skipped";
+      const probeHost = probe ? probeHostFor(l.address) : null;
+      const state = probe && probeHost ? await probeService(l.port, probe, probeHost) : "skipped";
       return {
         app,
         address: l.address,

@@ -7,10 +7,10 @@ import {
   rmSync,
   existsSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, networkInterfaces } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import http from "node:http";
 
 import {
@@ -22,6 +22,7 @@ import {
   renderJson,
   renderSarif,
   renderPrometheus,
+  probeHostFor,
   renderCard,
   probeService,
   dedupeListeners,
@@ -47,6 +48,23 @@ import {
 
 const here = fileURLToPath(import.meta.url);
 const repo = join(dirname(here), "..");
+
+function hasCollector() {
+  if (process.platform === "win32") return true;
+  try {
+    execSync(process.platform === "darwin" ? "which lsof" : "which ss", {
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+const COLLECTOR_OK = hasCollector();
+const itIfCollector = (name, fn) =>
+  COLLECTOR_OK
+    ? it(name, fn)
+    : it(name, { skip: "no lsof/ss collector on this machine" }, fn);
 
 function fixtureEntries() {
   const fixture = readFileSync(
@@ -366,6 +384,45 @@ describe("probeService (loopback integration)", () => {
     );
   });
 
+  it("probeHostFor maps wildcard/loopback to 127.0.0.1, specific IPs to themselves", () => {
+    assert.equal(probeHostFor("*"), "127.0.0.1");
+    assert.equal(probeHostFor("0.0.0.0"), "127.0.0.1");
+    assert.equal(probeHostFor("::"), "127.0.0.1");
+    assert.equal(probeHostFor("127.0.0.1"), "127.0.0.1");
+    assert.equal(probeHostFor("::1"), "127.0.0.1");
+    assert.equal(probeHostFor("localhost"), "127.0.0.1");
+    assert.equal(probeHostFor("192.168.1.20"), "192.168.1.20");
+    assert.equal(probeHostFor("2001:db8::1"), "2001:db8::1");
+    assert.equal(probeHostFor("fe80::1%en0"), null);
+  });
+
+  it("probeService reaches a service bound to a specific address only", async (t) => {
+    const iface = Object.values(networkInterfaces())
+      .flat()
+      .find((i) => i && i.family === "IPv4" && !i.internal);
+    if (!iface) {
+      t.skip("no non-loopback IPv4 interface on this machine");
+      return;
+    }
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("{}");
+    });
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, iface.address, resolve);
+    });
+    const port = server.address().port;
+    try {
+      // Default loopback probe must miss (nothing on 127.0.0.1:port)...
+      assert.equal(await probeService(port, "/"), "refused");
+      // ...while probing the actual bind address finds the service.
+      assert.equal(await probeService(port, "/", iface.address), "ok");
+    } finally {
+      server.close();
+    }
+  });
+
   it("reports refused on a closed port", async () => {
     const server = http.createServer((_req, res) => res.end("ok"));
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -605,21 +662,24 @@ describe("agent hook script (spawn)", () => {
     });
   }
 
-  it("sets a baseline silently on first run, stays quiet with no diff", () => {
-    const dir = mkdtempSync(join(tmpdir(), "lanleak-hook-"));
-    const state = join(dir, "baseline.json");
-    try {
-      const first = runHook(state, '{"tool_name":"Bash"}');
-      assert.equal(first.trim(), "");
-      assert.ok(existsSync(state), "baseline written on first run");
-      const second = runHook(state, '{"tool_name":"Bash"}');
-      assert.equal(second.trim(), "", "no diff against own baseline");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  itIfCollector(
+    "sets a baseline silently on first run, stays quiet with no diff",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "lanleak-hook-"));
+      const state = join(dir, "baseline.json");
+      try {
+        const first = runHook(state, '{"tool_name":"Bash"}');
+        assert.equal(first.trim(), "");
+        assert.ok(existsSync(state), "baseline written on first run");
+        const second = runHook(state, '{"tool_name":"Bash"}');
+        assert.equal(second.trim(), "", "no diff against own baseline");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
-  it("ignores non-shell tools without touching state", () => {
+  itIfCollector("ignores non-shell tools without touching state", () => {
     const dir = mkdtempSync(join(tmpdir(), "lanleak-hook-"));
     const state = join(dir, "baseline.json");
     try {
@@ -1124,7 +1184,7 @@ describe("snapshot diff", () => {
     assert.match(text, /\+0 added/);
   });
 
-  it("CLI snapshot writes a reusable JSON snapshot file", () => {
+  itIfCollector("CLI snapshot writes a reusable JSON snapshot file", () => {
     const dir = mkdtempSync(join(tmpdir(), "lanleak-snap-"));
     const snap = join(dir, "snap.json");
     try {
@@ -1142,7 +1202,7 @@ describe("snapshot diff", () => {
     }
   });
 
-  it("CLI diff reports removals against a saved snapshot", () => {
+  itIfCollector("CLI diff reports removals against a saved snapshot", () => {
     const dir = mkdtempSync(join(tmpdir(), "lanleak-snap-"));
     const snap = join(dir, "snap.json");
     try {
@@ -1322,7 +1382,7 @@ describe("renderPrometheus", () => {
     assert.match(out, /app="we\\"ird\\\\app"/);
   });
 
-  it("CLI --prometheus prints exposition metrics", () => {
+  itIfCollector("CLI --prometheus prints exposition metrics", () => {
     const out = execFileSync(
       process.execPath,
       [join(repo, "src", "lanleak.js"), "--prometheus"],
@@ -1495,7 +1555,7 @@ describe("CLI", () => {
     assert.equal(out.trim(), VERSION);
   });
 
-  it("card prints a counts-only SVG", () => {
+  itIfCollector("card prints a counts-only SVG", () => {
     const out = execFileSync(
       process.execPath,
       [join(repo, "src", "lanleak.js"), "card"],
@@ -1505,7 +1565,7 @@ describe("CLI", () => {
     assert.match(out, /LISTENERS/);
   });
 
-  it("--sarif prints parseable SARIF 2.1.0", () => {
+  itIfCollector("--sarif prints parseable SARIF 2.1.0", () => {
     const out = execFileSync(
       process.execPath,
       [join(repo, "src", "lanleak.js"), "--sarif"],
