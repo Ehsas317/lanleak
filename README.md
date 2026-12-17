@@ -168,7 +168,7 @@ When Docker is available, lanleak also attempts to associate listening ports wit
 docker ps --format "{{.Names}}|{{.Ports}}"
 ```
 
-Docker enrichment is best-effort. If Docker is unavailable, the audit continues without it.
+Docker enrichment is best-effort. If Docker is unavailable, the audit continues without it. Interface attribution (which interface a specific bind address belongs to, via `ifconfig`/`ip addr`) is likewise best-effort on macOS/Linux.
 
 On Windows, the listener collector supplies PIDs rather than process names, so known-port fingerprinting does more of the work.
 

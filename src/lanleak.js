@@ -13,7 +13,7 @@ import http from "node:http";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.19.0";
+export const VERSION = "0.20.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -431,7 +431,7 @@ export function renderText(entries, firewall = "unknown", policy = null) {
   if (firewall !== "unknown") lines.push(`  firewall: ${firewall}`);
   for (const e of entries) {
     lines.push(
-      `  ${e.app}  ${e.address}:${e.port}  [${e.classification}]  probe: ${e.probe}  pid ${e.pid || "-"}${e.container ? " container:" + e.container : ""}`,
+      `  ${e.app}  ${e.address}:${e.port}  [${e.classification}]  probe: ${e.probe}  pid ${e.pid || "-"}${e.container ? " container:" + e.container : ""}${e.interface ? " iface:" + e.interface : ""}`,
     );
   }
   const lan = entries.filter((e) => e.classification === "lan-visible");
@@ -486,6 +486,7 @@ export function renderJson(entries, version, firewall = "unknown", policy = null
         ...(e.container ? { container: e.container } : {}),
         ...(e.checks ? { checks: e.checks } : {}),
         ...(e.hostCheck ? { hostCheck: e.hostCheck } : {}),
+        ...(e.interface ? { interface: e.interface } : {}),
         classification: e.classification,
         probe: e.probe,
       })),
@@ -571,6 +572,7 @@ export function renderSarif(entries, version, firewall = "unknown") {
                 probe: e.probe,
                 ...(e.container ? { container: e.container } : {}),
                 ...(e.checks ? { checks: e.checks } : {}),
+                ...(e.interface ? { interface: e.interface } : {}),
               },
             };
           }),
@@ -756,7 +758,7 @@ export function parseIgnorePatterns(text) {
 export function applyIgnoreList(entries, patterns) {
   if (!patterns || patterns.length === 0) return entries;
   return entries.filter((e) => {
-    const haystacks = [e.app || "", e.command || "", e.container || ""].map(
+    const haystacks = [e.app || "", e.command || "", e.container || "", e.interface || ""].map(
       (s) => s.toLowerCase(),
     );
     return !patterns.some((p) => {
@@ -1008,6 +1010,55 @@ export function evaluateHostCheck(input) {
 }
 
 
+export function parseInterfaceAddrs(raw) {
+  const map = {};
+  let current = null;
+  for (const line of String(raw).split(/\r?\n/)) {
+    // Linux `ip -o addr`: "2: eth0    inet 192.168.1.20/24 scope global eth0"
+    const linux = line.match(/^\d+:\s+([^\s:@]+)[@\s]/);
+    if (linux) current = linux[1];
+    // BSD/macOS ifconfig: "en0: flags=8863<...>"
+    const bsd = line.match(/^([A-Za-z0-9_.-]+):\s+flags=/);
+    if (bsd) current = bsd[1];
+    const inet = line.match(/\binet6?\s+(\S+)/);
+    if (inet && current) {
+      const addr = cleanAddress(inet[1].split("/")[0]);
+      if (addr) map[addr] = current;
+    }
+  }
+  return map;
+}
+
+export function applyInterfaceEnrichment(entries, addrMap) {
+  if (!addrMap || Object.keys(addrMap).length === 0) return entries;
+  return entries.map((e) => {
+    const iface = addrMap[e.address];
+    return iface ? { ...e, interface: iface } : e;
+  });
+}
+
+function interfaceAddrs() {
+  try {
+    const cmd =
+      process.platform === "darwin"
+        ? "ifconfig"
+        : process.platform === "linux"
+          ? "ip -o addr"
+          : null;
+    if (!cmd) return {};
+    const out = execSync(cmd, {
+      encoding: "utf8",
+      timeout: 3000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return parseInterfaceAddrs(out);
+  } catch {
+    // Collector unavailable: interface attribution is best-effort.
+    return {};
+  }
+}
+
+
 export async function audit(opts = {}) {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
@@ -1040,9 +1091,9 @@ export async function audit(opts = {}) {
       };
     }),
   );
-  const enriched = applyDockerEnrichment(
-    sortEntries(entries),
-    dockerPortMappings(),
+  const enriched = applyInterfaceEnrichment(
+    applyDockerEnrichment(sortEntries(entries), dockerPortMappings()),
+    interfaceAddrs(),
   );
   const visible = applyIgnoreList(enriched, opts.ignore || []);
   return { entries: visible, firewall: firewallState() };

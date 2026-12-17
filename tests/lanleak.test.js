@@ -45,6 +45,8 @@ import {
   renderDiffText,
   parseDockerPorts,
   applyDockerEnrichment,
+  parseInterfaceAddrs,
+  applyInterfaceEnrichment,
   parseFirewallState,
   firewallState,
   VERSION,
@@ -1688,6 +1690,72 @@ describe("host-header check", () => {
       }
     },
   );
+});
+
+describe("interface attribution", () => {
+  it("parses macOS ifconfig output (lo0/en0, IPv4+IPv6)", () => {
+    const raw = readFileSync(
+      join(repo, "tests", "fixtures", "ifconfig-macos.txt"),
+      "utf8",
+    );
+    const map = parseInterfaceAddrs(raw);
+    assert.equal(map["127.0.0.1"], "lo0");
+    assert.equal(map["::1"], "lo0");
+    assert.equal(map["192.168.1.20"], "en0");
+    assert.equal(map["fe80::c85:90ff:fe12:3456%en0"], "en0");
+  });
+
+  it("parses Linux ip -o addr output (lo/eth0/docker0)", () => {
+    const raw = readFileSync(
+      join(repo, "tests", "fixtures", "ip-addr-linux.txt"),
+      "utf8",
+    );
+    const map = parseInterfaceAddrs(raw);
+    assert.equal(map["127.0.0.1"], "lo");
+    assert.equal(map["::1"], "lo");
+    assert.equal(map["192.168.1.20"], "eth0");
+    assert.equal(map["172.17.0.1"], "docker0");
+    assert.equal(map["fe80::c85:90ff:fe12:3456"], "eth0");
+  });
+
+  it("applyInterfaceEnrichment attaches only matching addresses", () => {
+    const map = { "127.0.0.1": "lo0", "192.168.1.20": "en0" };
+    const entries = [
+      { address: "127.0.0.1", port: 1 },
+      { address: "192.168.1.20", port: 2 },
+      { address: "10.9.8.7", port: 3 },
+    ];
+    const out = applyInterfaceEnrichment(entries, map);
+    assert.equal(out[0].interface, "lo0");
+    assert.equal(out[1].interface, "en0");
+    assert.equal(out[2].interface, undefined);
+    // Empty map is a no-op and returns the original array.
+    assert.equal(applyInterfaceEnrichment(entries, {}), entries);
+  });
+
+  itIfCollector("CLI attaches interface attribution to matching binds", () => {
+    const cmd = process.platform === "darwin" ? "ifconfig" : "ip -o addr";
+    const map = parseInterfaceAddrs(
+      execSync(cmd, { encoding: "utf8", timeout: 3000 }),
+    );
+    const out = execFileSync(
+      process.execPath,
+      [join(repo, "src", "lanleak.js"), "--json"],
+      { encoding: "utf8", timeout: 60000 },
+    );
+    const parsed = JSON.parse(out);
+    let attributed = 0;
+    for (const l of parsed.listeners) {
+      if ("interface" in l) {
+        attributed += 1;
+        assert.equal(typeof l.interface, "string");
+        assert.ok(l.interface.length > 0);
+        if (map[l.address]) assert.equal(l.interface, map[l.address]);
+      }
+    }
+    // This machine has at least one listener on an address we can attribute.
+    assert.ok(attributed > 0, "expected at least one attributed listener");
+  });
 });
 
 describe("renderCard", () => {

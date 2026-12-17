@@ -7,6 +7,16 @@ the scheme in [VERSIONING.md](VERSIONING.md).
 Git history begins at 0.3.0 — versions 0.1.x–0.2.x were built before the
 repository existed and survive only as npm-registry history.
 
+## [0.20.0] - 2026-12-17
+
+### Added
+
+- Interface attribution: each listener bound to a local interface address
+  is labeled with its interface (`iface:en0` etc.) via `ifconfig` (macOS)
+  or `ip -o addr` (Linux); appears in text, JSON, and SARIF properties.
+  IPv4 and IPv6 addresses both parsed. Best-effort: attribution is
+  silently skipped when the collector is unavailable or on Windows.
+
 ## [0.19.0] - 2026-12-17
 
 ### Added
