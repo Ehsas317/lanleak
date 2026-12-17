@@ -23,6 +23,7 @@ node bin/lanleak.js --sarif    # SARIF 2.1.0 for code-scanning upload (GitHub et
 node bin/lanleak.js --strict   # exit 1 if any LAN-visible service answers with no auth
 node bin/lanleak.js card       # counts-only SVG share card (safe to post)
 node bin/lanleak.js watch      # watch for new LAN-visible listeners (Ctrl+C to stop)
+node bin/lanleak.js selftest   # Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
 ```
 
 Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no dependencies).
@@ -58,13 +59,17 @@ Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no depen
 }
 ```
 
+## Kernel self-test (Linux)
+
+`node bin/lanleak.js selftest` asks: is CVE-2026-143532 (unprivileged local process taking over a `0.0.0.0` port via a two-bind sequence) exploitable on this kernel? It opens its own dummy `0.0.0.0` listener on an ephemeral port and, from a child process running as the same user, tries to bind `127.0.0.1` over it and receive a loopback connection. No other port is ever touched. On macOS and Windows it reports `not applicable`. Node listeners always carry `SO_REUSEADDR`, so the verdict covers loopback-delivery takeover by a same-user process (the sandboxed-agent scenario), not a full protocol-level exploit proof — see the honest-limits note below.
+
 ## What it does NOT do (honest limits)
 
-- No kernel self-test (the CVE-2026-143532 check is Linux-only and not in this version).
+- The kernel self-test is Linux-only and probes only lanleak's own dummy listener; off Linux it reports `not applicable`. Its `hijackable` verdict means a same-user process took over loopback delivery to a wildcard listener (Node listeners always carry `SO_REUSEADDR`) — patch/update the kernel for the full fix.
 - The agent hook compares against its own last baseline, so it warns about _new_ LAN-visible listeners after shell calls; it cannot attribute a port to a specific command with certainty, and the first run only sets the baseline.
 - Windows parsing (`Get-NetTCPConnection`) is fixture-tested but has not been live-verified on a Windows machine yet.
 - Probes are best-effort: timing/connection failures are reported as `refused`/`timeout`/`error`, not as "safe".
-- It never scans other hosts or the internet, never bypasses authentication, and makes no network requests except to your own loopback.
+- It never scans other hosts or the internet, never bypasses authentication, and makes no network requests except to your own loopback (and, in `selftest` on Linux, to its own dummy listener).
 - No accounts, no telemetry, no uploads.
 
 ## Tests
@@ -73,7 +78,7 @@ Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no depen
 npm test
 ```
 
-Fixture-based, deterministic, no live network probes (probe behavior is tested against a local loopback server; macOS, Linux, and Windows listener formats are all covered by captured-output fixtures).
+Fixture-based, deterministic, no live network probes (probe behavior is tested against a local loopback server; macOS, Linux, and Windows listener formats are all covered by captured-output fixtures; the kernel verdict logic is unit-tested with injected probe results).
 
 ## License
 

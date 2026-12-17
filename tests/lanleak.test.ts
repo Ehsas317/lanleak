@@ -24,6 +24,7 @@ import {
   parseHookInput,
   isShellToolName,
   hookDecision,
+  interpretSelftest,
   VERSION,
 } from "../src/lanleak.ts";
 
@@ -617,6 +618,69 @@ describe("agent hook script (spawn)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("interpretSelftest (kernel two-bind decisions)", () => {
+  const probe = (over: Record<string, unknown>) =>
+    ({
+      childBindOk: false,
+      childBindRefused: false,
+      childGotConnection: false,
+      parentGotConnection: false,
+      ...over,
+    }) as never;
+
+  it("hijackable when the second bind wins loopback delivery", () => {
+    const v = interpretSelftest(
+      probe({ childBindOk: true, childGotConnection: true }),
+    );
+    assert.equal(v.status, "hijackable");
+    assert.match(v.detail, /CVE-2026-143532/);
+  });
+
+  it("hijackable takes precedence even if the parent also saw a connection", () => {
+    const v = interpretSelftest(
+      probe({
+        childBindOk: true,
+        childGotConnection: true,
+        parentGotConnection: true,
+      }),
+    );
+    assert.equal(v.status, "hijackable");
+  });
+
+  it("not-exploitable when the kernel refuses the second bind", () => {
+    const v = interpretSelftest(probe({ childBindRefused: true }));
+    assert.equal(v.status, "not-exploitable");
+  });
+
+  it("not-exploitable when traffic still reaches the wildcard listener", () => {
+    const v = interpretSelftest(
+      probe({ childBindOk: true, parentGotConnection: true }),
+    );
+    assert.equal(v.status, "not-exploitable");
+  });
+
+  it("inconclusive when neither socket accepts the test connection", () => {
+    const v = interpretSelftest(probe({ childBindOk: true }));
+    assert.equal(v.status, "inconclusive");
+  });
+
+  it("inconclusive when the probe child dies silently", () => {
+    const v = interpretSelftest(probe({}));
+    assert.equal(v.status, "inconclusive");
+    assert.match(v.detail, /died/);
+  });
+
+  it("CLI selftest prints a verdict line and exits 0 on any platform", () => {
+    const out = execFileSync(
+      process.execPath,
+      [join(repo, "src", "lanleak.ts"), "selftest"],
+      { encoding: "utf8", timeout: 30000 },
+    );
+    assert.match(out, /selftest/);
+    assert.match(out, /not applicable|hijackable|not-exploitable|inconclusive/);
   });
 });
 

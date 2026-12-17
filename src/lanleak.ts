@@ -6,8 +6,9 @@
 //
 // Everything is local. Nothing scans other hosts. Nothing uploads.
 
-import { execSync } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import net from "node:net";
 
 type Listener = {
   command: string;
@@ -26,7 +27,7 @@ type Entry = {
   probe: "ok" | "protected" | "refused" | "timeout" | "skipped" | "error";
 };
 
-export const VERSION = "0.6.0";
+export const VERSION = "0.7.0";
 
 const APP_PORTS: Record<number, { app: string; probe?: string }> = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -365,6 +366,62 @@ export function hookDecision(
   };
 }
 
+export type SelftestProbe = {
+  childBindOk: boolean;
+  childBindRefused: boolean;
+  childGotConnection: boolean;
+  parentGotConnection: boolean;
+};
+
+export type SelftestVerdict = {
+  status: "hijackable" | "not-exploitable" | "inconclusive";
+  detail: string;
+};
+
+export type SelftestResult =
+  | { applicable: false; reason: string }
+  | { applicable: true; verdict: SelftestVerdict };
+
+export function interpretSelftest(probe: SelftestProbe): SelftestVerdict {
+  if (probe.childGotConnection) {
+    return {
+      status: "hijackable",
+      detail:
+        "a second same-user process bound 127.0.0.1 over the dummy 0.0.0.0 " +
+        "listener and received its loopback connection — the CVE-2026-143532 " +
+        "two-bind takeover works here; update your kernel",
+    };
+  }
+  if (probe.childBindRefused) {
+    return {
+      status: "not-exploitable",
+      detail:
+        "the kernel refused the second bind (127.0.0.1 over 0.0.0.0) — " +
+        "the two-bind takeover does not work here",
+    };
+  }
+  if (probe.parentGotConnection) {
+    return {
+      status: "not-exploitable",
+      detail:
+        "the second bind succeeded but loopback traffic still reached " +
+        "the original wildcard listener",
+    };
+  }
+  if (probe.childBindOk) {
+    return {
+      status: "inconclusive",
+      detail:
+        "the second bind succeeded but neither socket accepted the " +
+        "test connection",
+    };
+  }
+  return {
+    status: "inconclusive",
+    detail: "the probe child died without reporting a bind result",
+  };
+}
+
 export function renderText(entries: Entry[]): string {
   const lines: string[] = ["# lanleak — what your laptop is serving"];
   for (const e of entries) {
@@ -560,6 +617,129 @@ export async function audit(): Promise<Entry[]> {
   return sortEntries(entries);
 }
 
+// Probe child for the kernel self-test: tries to bind 127.0.0.1:<port> over
+// an existing 0.0.0.0:<port> dummy listener and reports, as JSON lines,
+// whether the bind succeeded and whether it received the test connection.
+// Runs as a child process (same user) — like the sandboxed-agent attacker.
+const SELFTEST_CHILD = `
+const net = require("node:net");
+const port = Number(process.argv[1]);
+const server = net.createServer((sock) => {
+  process.stdout.write(JSON.stringify({ type: "connection" }) + "\\n");
+  sock.destroy();
+});
+server.on("error", (err) => {
+  process.stdout.write(JSON.stringify({ type: "bind-error", code: err.code || "error" }) + "\\n");
+  process.exit(0);
+});
+server.listen(port, "127.0.0.1", () => {
+  process.stdout.write(JSON.stringify({ type: "listening" }) + "\\n");
+  setTimeout(() => {
+    process.stdout.write(JSON.stringify({ type: "timeout" }) + "\\n");
+    process.exit(0);
+  }, 2500);
+});
+`;
+
+export async function runKernelSelftest(): Promise<SelftestResult> {
+  if (process.platform !== "linux") {
+    return {
+      applicable: false,
+      reason: `CVE-2026-143532 affects Linux kernels since 4.11 (this platform: ${process.platform})`,
+    };
+  }
+  // Dummy victim listener on an ephemeral wildcard port. This is the ONLY
+  // socket the self-test ever tries to take over — no other port is touched.
+  const dummy = net.createServer();
+  let parentGotConnection = false;
+  dummy.on("connection", (sock) => {
+    parentGotConnection = true;
+    sock.destroy();
+  });
+  await new Promise<void>((resolve, reject) => {
+    dummy.once("error", reject);
+    dummy.listen(0, "0.0.0.0", () => resolve());
+  });
+  const address = dummy.address();
+  if (!address || typeof address === "string") {
+    dummy.close();
+    return {
+      applicable: true,
+      verdict: {
+        status: "inconclusive",
+        detail: "could not determine the dummy listener ephemeral port",
+      },
+    };
+  }
+  const port = address.port;
+  let childBindOk = false;
+  let childBindRefused = false;
+  let childGotConnection = false;
+  try {
+    const child = spawn(
+      process.execPath,
+      ["--input-type=commonjs", "-e", SELFTEST_CHILD, String(port)],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    let buf = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      buf += chunk;
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const msg = JSON.parse(line) as { type?: string };
+          if (msg.type === "listening") childBindOk = true;
+          else if (msg.type === "connection") childGotConnection = true;
+          else if (msg.type === "bind-error") childBindRefused = true;
+        } catch {
+          // Partial/garbled line — ignore.
+        }
+      }
+    });
+    const deadline = Date.now() + 3000;
+    while (
+      !childBindOk &&
+      !childBindRefused &&
+      child.exitCode === null &&
+      Date.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (childBindOk) {
+      await new Promise<void>((resolve) => {
+        const sock = net.connect(port, "127.0.0.1", () => {
+          sock.destroy();
+          resolve();
+        });
+        sock.once("error", () => resolve());
+        setTimeout(() => {
+          sock.destroy();
+          resolve();
+        }, 1500);
+      });
+      // Brief settle so the child can report whether it accepted.
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    child.kill("SIGKILL");
+  } catch {
+    // Spawn failure etc. — fall through; interpretSelftest maps the
+    // (incomplete) probe to inconclusive unless we learned otherwise.
+  }
+  dummy.close();
+  return {
+    applicable: true,
+    verdict: interpretSelftest({
+      childBindOk,
+      childBindRefused,
+      childGotConnection,
+      parentGotConnection,
+    }),
+  };
+}
+
 const WATCH_INTERVAL_MS = 5000;
 
 const USAGE = `lanleak — what is your laptop serving to the café Wi-Fi?
@@ -571,6 +751,7 @@ Usage:
   node src/lanleak.ts --strict   exit 1 if any LAN-visible service answers with no auth
   node src/lanleak.ts card       print a counts-only SVG share card
   node src/lanleak.ts watch      watch for new LAN-visible listeners (Ctrl+C to stop)
+  node src/lanleak.ts selftest   Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
   node src/lanleak.ts --help     print this usage
   node src/lanleak.ts --version
 
@@ -590,6 +771,7 @@ export async function main(
     "--strict",
     "card",
     "watch",
+    "selftest",
   ]);
   const args = argv.slice();
   const help = args.includes("--help") || args.includes("-h");
@@ -599,6 +781,7 @@ export async function main(
   const strict = args.includes("--strict");
   const card = args.includes("card");
   const watch = args.includes("watch");
+  const selftest = args.includes("selftest");
   const unknown = args.filter((a) => !known.has(a));
   if (help) {
     console.log(USAGE);
@@ -613,6 +796,21 @@ export async function main(
     process.exit(2);
   }
   try {
+    if (selftest) {
+      const result = await runKernelSelftest();
+      if (!result.applicable) {
+        console.log(`lanleak selftest — not applicable: ${result.reason}`);
+      } else {
+        console.log(
+          `lanleak selftest — ${result.verdict.status}: ${result.verdict.detail}`,
+        );
+        console.log(
+          "Scope: tested only this tool's own dummy 0.0.0.0 listener on an " +
+            "ephemeral port; no other port was touched.",
+        );
+      }
+      return;
+    }
     const entries = await audit();
     if (watch) {
       const lanCount = entries.filter(
