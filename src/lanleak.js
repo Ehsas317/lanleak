@@ -9,8 +9,9 @@
 import { execSync, spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import net from "node:net";
+import { createInterface } from "node:readline";
 
-export const VERSION = "0.9.0";
+export const VERSION = "0.10.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -773,11 +774,132 @@ Usage:
   node src/lanleak.js card       print a counts-only SVG share card
   node src/lanleak.js watch      watch for new LAN-visible listeners (Ctrl+C to stop)
   node src/lanleak.js selftest   Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
+  node src/lanleak.js mcp          MCP stdio server (tool: lanleak_audit)
   node src/lanleak.js --help     print this usage
   node src/lanleak.js --version
 
 Everything is local: the audit reads your own listening ports and probes them on loopback.
 `;
+
+const MCP_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
+
+const LANLEAK_AUDIT_TOOL = {
+  name: "lanleak_audit",
+  description:
+    "Audit this machine's listening TCP ports: fingerprint each service " +
+    "(Ollama, LM Studio, ComfyUI, Jupyter, Docker, ...), classify " +
+    "loopback-only vs LAN-visible, probe known services on loopback for " +
+    "missing authentication, and return one-line fixes. Read-only; " +
+    "probes never leave loopback.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+};
+
+function negotiateMcpVersion(requested) {
+  return MCP_PROTOCOL_VERSIONS.includes(requested)
+    ? requested
+    : MCP_PROTOCOL_VERSIONS[0];
+}
+
+export async function handleMcpRequest(request, auditFn = audit) {
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    return {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Invalid Request" },
+    };
+  }
+  const isNotification = !("id" in request);
+  const id = isNotification ? null : request.id;
+  const respond = (result) => ({ jsonrpc: "2.0", id, result });
+  const fail = (code, message) => ({
+    jsonrpc: "2.0",
+    id,
+    error: { code, message },
+  });
+  try {
+    switch (request.method) {
+      case "initialize": {
+        if (isNotification) return null;
+        return respond({
+          protocolVersion: negotiateMcpVersion(
+            request.params?.protocolVersion,
+          ),
+          capabilities: { tools: {} },
+          serverInfo: { name: "lanleak", version: VERSION },
+        });
+      }
+      case "ping":
+        return isNotification ? null : respond({});
+      case "tools/list":
+        return isNotification ? null : respond({ tools: [LANLEAK_AUDIT_TOOL] });
+      case "tools/call": {
+        if (isNotification) return null;
+        const name = request.params?.name;
+        if (name !== "lanleak_audit") {
+          return fail(-32602, "Unknown tool: " + String(name));
+        }
+        try {
+          const { entries, firewall } = await auditFn();
+          const text = renderJson(entries, VERSION, firewall);
+          return respond({
+            content: [{ type: "text", text }],
+            structuredContent: JSON.parse(text),
+            isError: false,
+          });
+        } catch (err) {
+          return respond({
+            content: [
+              {
+                type: "text",
+                text:
+                  "lanleak audit failed: " +
+                  (err instanceof Error ? err.message : String(err)),
+              },
+            ],
+            isError: true,
+          });
+        }
+      }
+      default:
+        return isNotification
+          ? null
+          : fail(-32601, "Method not found: " + String(request.method));
+    }
+  } catch (err) {
+    return isNotification
+      ? null
+      : fail(
+          -32603,
+          "Internal error: " +
+            (err instanceof Error ? err.message : String(err)),
+        );
+  }
+}
+
+export async function handleMcpLine(line, auditFn = audit) {
+  let request;
+  try {
+    request = JSON.parse(line);
+  } catch {
+    return JSON.stringify({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32700, message: "Parse error" },
+    });
+  }
+  const response = await handleMcpRequest(request, auditFn);
+  return response === null ? null : JSON.stringify(response);
+}
+
+export async function runMcpServer(auditFn = audit) {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    const responseLine = await handleMcpLine(line, auditFn);
+    if (responseLine !== null) process.stdout.write(responseLine + "\n");
+  }
+}
+
 
 export async function main(argv = process.argv.slice(2)) {
   const known = new Set([
@@ -791,6 +913,7 @@ export async function main(argv = process.argv.slice(2)) {
     "card",
     "watch",
     "selftest",
+    "mcp",
   ]);
   const args = argv.slice();
   const help = args.includes("--help") || args.includes("-h");
@@ -801,6 +924,7 @@ export async function main(argv = process.argv.slice(2)) {
   const card = args.includes("card");
   const watch = args.includes("watch");
   const selftest = args.includes("selftest");
+  const mcp = args.includes("mcp");
   const unknown = args.filter((a) => !known.has(a));
   if (help) {
     console.log(USAGE);
@@ -828,6 +952,10 @@ export async function main(argv = process.argv.slice(2)) {
             "ephemeral port; no other port was touched.",
         );
       }
+      return;
+    }
+    if (mcp) {
+      await runMcpServer();
       return;
     }
     const { entries, firewall } = await audit();

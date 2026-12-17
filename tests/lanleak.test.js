@@ -25,6 +25,8 @@ import {
   isShellToolName,
   hookDecision,
   interpretSelftest,
+  handleMcpRequest,
+  handleMcpLine,
   parseFirewallState,
   firewallState,
   VERSION,
@@ -744,6 +746,154 @@ describe("firewall state (best-effort)", () => {
 
   it("parseFirewallState reads an explicit off state", () => {
     assert.equal(parseFirewallState("Firewall:\n\n    State: Off\n"), "off");
+  });
+});
+
+describe("MCP server", () => {
+  const fakeAudit = async () => ({
+    entries: [
+      {
+        app: "ollama",
+        address: "*",
+        port: 11434,
+        pid: "42",
+        command: "ollama",
+        classification: "lan-visible",
+        probe: "ok",
+      },
+    ],
+    firewall: "on",
+  });
+
+  it("initialize negotiates a supported protocol version", async () => {
+    const requested = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2024-11-05" },
+      },
+      fakeAudit,
+    );
+    assert.equal(requested.result.protocolVersion, "2024-11-05");
+    assert.equal(requested.result.serverInfo.name, "lanleak");
+    assert.equal(requested.result.serverInfo.version, VERSION);
+    assert.ok("tools" in requested.result.capabilities);
+    const fallback = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "initialize",
+        params: { protocolVersion: "1999-01-01" },
+      },
+      fakeAudit,
+    );
+    assert.equal(fallback.result.protocolVersion, "2025-03-26");
+  });
+
+  it("tools/list exposes lanleak_audit with an object schema", async () => {
+    const res = await handleMcpRequest(
+      { jsonrpc: "2.0", id: 3, method: "tools/list", params: {} },
+      fakeAudit,
+    );
+    assert.equal(res.result.tools.length, 1);
+    assert.equal(res.result.tools[0].name, "lanleak_audit");
+    assert.equal(res.result.tools[0].inputSchema.type, "object");
+  });
+
+  it("tools/call returns the existing JSON shape (text + structuredContent)", async () => {
+    const res = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "lanleak_audit", arguments: {} },
+      },
+      fakeAudit,
+    );
+    assert.equal(res.result.isError, false);
+    const parsed = JSON.parse(res.result.content[0].text);
+    assert.equal(parsed.version, VERSION);
+    assert.equal(parsed.firewall, "on");
+    assert.deepEqual(parsed.counts, { total: 1, lanVisible: 1, noAuth: 1 });
+    assert.deepEqual(res.result.structuredContent.counts, parsed.counts);
+  });
+
+  it("unknown tool/method are protocol errors; notifications are silent", async () => {
+    const badTool = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "nope", arguments: {} },
+      },
+      fakeAudit,
+    );
+    assert.equal(badTool.error.code, -32602);
+    const badMethod = await handleMcpRequest(
+      { jsonrpc: "2.0", id: 7, method: "bogus/method" },
+      fakeAudit,
+    );
+    assert.equal(badMethod.id, 7);
+    assert.equal(badMethod.error.code, -32601);
+    const notif = await handleMcpRequest(
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      fakeAudit,
+    );
+    assert.equal(notif, null);
+  });
+
+  it("malformed lines get a parse error", async () => {
+    const line = await handleMcpLine("not json", fakeAudit);
+    const parsed = JSON.parse(line);
+    assert.equal(parsed.id, null);
+    assert.equal(parsed.error.code, -32700);
+  });
+
+  it("spawned server answers initialize/tools/list/tools/call over stdio", () => {
+    const input =
+      [
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "test", version: "0" },
+          },
+        }),
+        JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/list",
+          params: {},
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "lanleak_audit", arguments: {} },
+        }),
+      ].join("\n") + "\n";
+    const out = execFileSync(
+      process.execPath,
+      [join(repo, "src", "lanleak.js"), "mcp"],
+      { encoding: "utf8", input, timeout: 60000 },
+    );
+    const lines = out.split("\n").filter((l) => l.trim());
+    assert.equal(lines.length, 3, "notification must stay silent");
+    const responses = lines.map((l) => JSON.parse(l));
+    assert.deepEqual(
+      responses.map((r) => r.id),
+      [1, 2, 3],
+    );
+    assert.equal(responses[0].result.serverInfo.name, "lanleak");
+    assert.equal(responses[1].result.tools[0].name, "lanleak_audit");
+    const audit = JSON.parse(responses[2].result.content[0].text);
+    assert.equal(typeof audit.counts.total, "number");
+    assert.ok("firewall" in audit);
   });
 });
 

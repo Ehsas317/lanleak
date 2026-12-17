@@ -24,6 +24,7 @@ node bin/lanleak.js --strict   # exit 1 if any LAN-visible service answers with 
 node bin/lanleak.js card       # counts-only SVG share card (safe to post)
 node bin/lanleak.js watch      # watch for new LAN-visible listeners (Ctrl+C to stop)
 node bin/lanleak.js selftest   # Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
+node bin/lanleak.js mcp          # MCP stdio server for agents (tool: lanleak_audit)
 ```
 
 Requires Node ≥ 20 (no build step, no dependencies).
@@ -36,6 +37,16 @@ Requires Node ≥ 20 (no build step, no dependencies).
 4. **Probe (loopback only)** — for known services, one unauthenticated GET to `127.0.0.1:<port>` (1.2 s timeout, redirects never followed; HTTPS retried once if plain HTTP is refused). `ok` means a 2xx answer with no password; `protected` means a redirect, 401, or 403; anything else is reported as-is (`refused`/`timeout`/`error`), never guessed.
 5. **Fix** — one line per LAN-visible finding (e.g. `OLLAMA_HOST=127.0.0.1`, drop `--host`, bind Docker ports to `127.0.0.1`).
 6. **Card** — `card` renders a counts-only SVG (listeners / LAN-visible / no-auth). No ports, addresses, PIDs, or app names ever appear in the card, so it is safe to share.
+
+## MCP (agents)
+
+`node bin/lanleak.js mcp` runs a zero-dependency stdio MCP server exposing one tool, `lanleak_audit`, which returns the same JSON shape as `--json`. Configure it in your MCP client, for example:
+
+```json
+{ "mcpServers": { "lanleak": { "command": "npx", "args": ["-y", "lanleak", "mcp"] } } }
+```
+
+The server speaks newline-delimited JSON-RPC (`initialize`, `tools/list`, `tools/call`) and never writes anything to stdout except protocol messages.
 
 ## Agent hook (Claude Code / OpenCode)
 
