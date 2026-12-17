@@ -2,69 +2,337 @@
 
 **What is your laptop serving to the café Wi-Fi?**
 
-Your laptop is serving more than you think. One command shows every port your AI stack opened to the café Wi-Fi, which ones need no password, and the fix.
+![lanleak — what is your laptop serving to the café Wi-Fi?](https://raw.githubusercontent.com/Ehsas317/lanleak/main/docs/assets/lanleak-social.png)
 
-lanleak shows which services are listening on your laptop, identifies the applications behind them, and distinguishes loopback-only services from services bound to network interfaces. It also probes detected services through loopback to check whether they respond without authentication, then suggests a practical restriction. It does not remotely scan other devices, exploit services, or prove that a LAN-visible service is accessible from every device on the network — LAN-visible means bound beyond loopback, not guaranteed reachable from everywhere.
+Your laptop might be serving more than you think.
 
-```
+One command shows which TCP ports are listening, identifies the applications behind them, distinguishes localhost-only services from LAN-visible ones, checks known services for unauthenticated responses, and suggests how to restrict exposure.
+
+Especially useful if you run Ollama, LM Studio, ComfyUI, Jupyter, Docker, databases, or local development servers.
+
+```text
+$ npx -y lanleak
+
 # lanleak — what your laptop is serving
-  ollama  *:11434  [lan-visible]  probe: ok  pid 1234
-  ...
-  20 listeners | 7 LAN-visible | 1 LAN-visible with no auth
+  ollama  *:11434       [lan-visible]   probe: ok         pid 1234
+  lm studio 127.0.0.1:1234 [loopback-only] probe: ok      pid 2345
+  jupyter  0.0.0.0:8888 [lan-visible]   probe: protected  pid 3456
+  postgres 127.0.0.1:5432 [loopback-only] probe: skipped  pid 4567
+
+  4 listeners | 2 LAN-visible | 1 LAN-visible with no auth
   fix: OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)
+  fix: jupyter lab --ip=127.0.0.1 --no-browser
 ```
 
-`ss` and `lsof` show raw sockets. They don't tell you which ones matter, which services answer with no password, or how to fix them. lanleak does — for your own machine, locally, in one command.
+Illustrative output. Listener counts, process names, PIDs, and probe results depend on your machine.
 
-## Usage
+lanleak is a local, read-only audit tool. It does not remotely scan your network, exploit services, change firewall settings, or modify your applications.
 
+LAN-visible means bound beyond loopback. It does not prove that every device on your network can reach the service.
+
+## Install
+
+Requires Node.js 20 or later.
+
+No build step. No npm dependencies.
+
+Run without installing:
+
+```bash
+npx -y lanleak
 ```
-node bin/lanleak.js            # audit (text report)
-node bin/lanleak.js --json     # audit (JSON)
-node bin/lanleak.js --sarif    # SARIF 2.1.0 for code-scanning upload (GitHub etc.)
-node bin/lanleak.js --strict   # exit 1 if any LAN-visible service answers with no auth
-node bin/lanleak.js card       # counts-only SVG share card (safe to post)
-node bin/lanleak.js watch      # watch for new LAN-visible listeners (Ctrl+C to stop)
-node bin/lanleak.js selftest   # Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
-node bin/lanleak.js mcp          # MCP stdio server for agents (tools: lanleak_audit, lanleak_selftest)
-node bin/lanleak.js --ignore <file>  hide listeners matching ignore-file patterns
-node bin/lanleak.js snapshot [file]  save a JSON snapshot (stdout if no file)
-node bin/lanleak.js diff <file>      compare current audit vs a saved snapshot
-node bin/lanleak.js --prometheus     Prometheus exposition metrics (scrape into Grafana/alerting)
+
+Install globally:
+
+```bash
+npm install -g lanleak
+lanleak
 ```
 
-Requires Node ≥ 20 (no build step, no dependencies).
+Run from source:
 
-## How it works
+```bash
+git clone https://github.com/Ehsas317/lanleak.git
+cd lanleak
+node bin/lanleak.js
+```
 
-1. **Collect** — parses `lsof -nP -iTCP -sTCP:LISTEN` on macOS, `ss -Htlnpe` on Linux, and `Get-NetTCPConnection` on Windows. Each row gives the program/PID, bind address, and port. On macOS it also reads the application-firewall global state (`socketfilterfw --getglobalstate` when present, falling back to `system_profiler SPFirewallDataType`) and reports it in text/JSON/SARIF output; when neither source can be interpreted it reports `unknown` instead of guessing.
-2. **Classify** — `127.*` / `::1` / `localhost` → `loopback-only`; `0.0.0.0` / `*` / `::` / any specific LAN address → `lan-visible`.
-3. **Fingerprint** — port table first (Ollama `:11434`, LM Studio `:1234`, ComfyUI `:8188`, Jupyter `:8888`, Docker `:2375`, …), then command-name matching, then Docker container names from `docker ps` when the Docker CLI/daemon is present (best-effort, silently skipped otherwise; also matchable by `--ignore`). On Windows the port table does the heavy lifting, since `Get-NetTCPConnection` reports PIDs rather than process names.
-4. **Probe (loopback only)** — for known services, one unauthenticated GET to `127.0.0.1:<port>` (1.2 s timeout, redirects never followed; HTTPS retried once if plain HTTP is refused). `ok` means a 2xx answer with no password; `protected` means a redirect, 401, or 403; anything else is reported as-is (`refused`/`timeout`/`error`), never guessed.
-5. **Fix** — one line per LAN-visible finding (e.g. `OLLAMA_HOST=127.0.0.1`, drop `--host`, bind Docker ports to `127.0.0.1`).
-6. **Card** — `card` renders a counts-only SVG (listeners / LAN-visible / no-auth). No ports, addresses, PIDs, or app names ever appear in the card, so it is safe to share.
+Check the installed version:
 
-## MCP (agents)
+```bash
+lanleak --version
+```
 
-`node bin/lanleak.js mcp` runs a zero-dependency stdio MCP server exposing two tools: `lanleak_audit` (same JSON shape as `--json`) and `lanleak_selftest` (the CVE-2026-143532 kernel verdict as structured JSON). Configure it in your MCP client, for example:
+## Quick start
+
+```bash
+# Human-readable audit
+lanleak
+
+# Machine-readable JSON
+lanleak --json
+
+# Exit with status 1 if a LAN-visible service answers without authentication
+lanleak --strict
+
+# Watch for newly appearing LAN-visible listeners
+lanleak watch
+
+# Generate a counts-only SVG
+lanleak card
+
+# Export SARIF 2.1.0
+lanleak --sarif
+
+# Export Prometheus metrics
+lanleak --prometheus
+
+# Run the Linux kernel self-test
+lanleak selftest
+
+# Start the MCP server for AI agents
+lanleak mcp
+```
+
+Run `lanleak --help` for the command reference.
+
+## What lanleak checks
+
+### 1. Listening TCP ports
+
+It collects listening TCP sockets from your own machine.
+
+| Platform | Collection mechanism                 |
+| -------- | ------------------------------------ |
+| macOS    | `lsof -nP -iTCP -sTCP:LISTEN`        |
+| Linux    | `ss -Htlnpe`                         |
+| Windows  | `Get-NetTCPConnection -State Listen` |
+
+It extracts the available process information, PID, bind address, and port.
+
+The audit is TCP-only.
+
+### 2. Loopback-only vs LAN-visible
+
+Every listener receives a classification.
+
+| Classification  | Meaning                                                                  |
+| --------------- | ------------------------------------------------------------------------ |
+| `loopback-only` | Bound to localhost or a loopback address                                 |
+| `lan-visible`   | Bound beyond loopback, including wildcard and specific network addresses |
+| `unknown`       | Address or port could not be classified                                  |
+
+Examples:
+
+```text
+127.0.0.1:11434   loopback-only
+127.0.0.2:8080    loopback-only
+[::1]:3000        loopback-only
+0.0.0.0:11434     lan-visible
+*:8080            lan-visible
+192.168.1.20:3000 lan-visible
+```
+
+A LAN-visible listener is a potential exposure, not proof of external reachability.
+
+### 3. Application fingerprinting
+
+lanleak identifies applications using known ports first, followed by process-command matching.
+
+Recognized services include:
+
+| Application | Port          | Probe path      |
+| ----------- | ------------- | --------------- |
+| Ollama      | 11434         | `/api/tags`     |
+| LM Studio   | 1234          | `/v1/models`    |
+| ComfyUI     | 8188          | `/system_stats` |
+| Jupyter     | 8888          | `/api/status`   |
+| Docker      | 2375          | `/version`      |
+| Redis       | 6379          | Not probed      |
+| PostgreSQL  | 5432          | Not probed      |
+| MySQL       | 3306          | Not probed      |
+| llama.cpp   | Command match | `/health`       |
+| Open WebUI  | Command match | `/`             |
+
+Additional command-name matches include MCP processes, Vite, and Next.js.
+
+When Docker is available, lanleak also attempts to associate listening ports with container names using:
+
+```bash
+docker ps --format "{{.Names}}|{{.Ports}}"
+```
+
+Docker enrichment is best-effort. If Docker is unavailable, the audit continues without it.
+
+On Windows, the listener collector supplies PIDs rather than process names, so known-port fingerprinting does more of the work.
+
+### 4. Authentication checks
+
+For recognized services with configured probe paths, lanleak makes an unauthenticated HTTP GET request to:
+
+```text
+127.0.0.1:<port>
+```
+
+The probe:
+
+- Uses loopback only.
+- Has a 1.2-second timeout per attempt.
+- Does not follow redirects.
+- Does not download response bodies.
+- Retries over HTTPS if the HTTP attempt fails.
+
+Probe results:
+
+| Result      | Meaning                                                                                 |
+| ----------- | --------------------------------------------------------------------------------------- |
+| `ok`        | Service returned a 2xx response without credentials                                     |
+| `protected` | Service returned a redirect, 401, or 403                                                |
+| `refused`   | HTTP and HTTPS attempts could not establish a usable response                           |
+| `timeout`   | Probe timed out                                                                         |
+| `error`     | A response was received but did not match the recognized success or protection statuses |
+| `skipped`   | No probe path is configured for the service                                             |
+
+An `ok` result is evidence that the tested endpoint answered without authentication through loopback.
+
+It is not a complete security assessment. A protected endpoint does not prove that every endpoint is protected, and a failed probe does not prove that a service is safe.
+
+### 5. Suggested fixes
+
+For LAN-visible listeners, lanleak prints a suggested restriction.
+
+Examples:
+
+| Service        | Suggested direction                               |
+| -------------- | ------------------------------------------------- |
+| Ollama         | Set `OLLAMA_HOST=127.0.0.1`                       |
+| LM Studio      | Set the server host to `127.0.0.1`                |
+| ComfyUI        | Remove `--listen`                                 |
+| Jupyter        | Use `--ip=127.0.0.1`                              |
+| Docker         | Bind published host ports to `127.0.0.1`          |
+| llama.cpp      | Use `--host 127.0.0.1`                            |
+| Vite / Next.js | Remove `--host 0.0.0.0` or use `--host 127.0.0.1` |
+
+These are suggestions, not automatic fixes. lanleak never changes your application configuration.
+
+## Built for AI coding agents
+
+lanleak is not just a command-line report.
+
+It includes three integration points for agent workflows:
+
+- **MCP server:** lets an agent request a live audit or kernel self-test.
+- **PostToolUse hook:** checks for newly introduced LAN-visible listeners after shell commands.
+- **AGENTS.md:** provides repository-level guidance to agents that read this convention.
+
+### 1. MCP server
+
+Start lanleak as an MCP stdio server:
+
+```bash
+npx -y lanleak mcp
+```
+
+It exposes two tools:
+
+| Tool               | Purpose                                              |
+| ------------------ | ---------------------------------------------------- |
+| `lanleak_audit`    | Audit listening TCP ports and return structured JSON |
+| `lanleak_selftest` | Run the Linux kernel self-test                       |
+
+`lanleak_audit` returns the same JSON report structure as `--json`, including listener details, classifications, probe results, counts, and firewall state.
+
+`lanleak_selftest` returns structured information about applicability and the test verdict.
+
+The server uses newline-delimited JSON-RPC over stdin/stdout. Standard output is reserved for protocol messages.
+
+Claude Code — add to `.mcp.json`:
 
 ```json
 {
   "mcpServers": {
-    "lanleak": { "command": "npx", "args": ["-y", "lanleak", "mcp"] }
+    "lanleak": {
+      "command": "npx",
+      "args": ["-y", "lanleak", "mcp"]
+    }
   }
 }
 ```
 
-The server speaks newline-delimited JSON-RPC (`initialize`, `tools/list`, `tools/call`) and never writes anything to stdout except protocol messages.
+OpenCode — add to `opencode.json`:
 
-## For agents
+```json
+{
+  "mcp": {
+    "lanleak": {
+      "type": "local",
+      "command": ["npx", "-y", "lanleak", "mcp"]
+    }
+  }
+}
+```
 
-Coding agents open most of these ports now, so lanleak is built agent-first: an MCP server (`lanleak mcp`, tools `lanleak_audit` + `lanleak_selftest`), a PostToolUse hook (`hooks/lanleak-posttooluse.js`) that blocks with a fix hint when a shell command opens a new LAN-visible port, and an `AGENTS.md` at the repo root that any AGENTS.md-aware agent (OpenCode, Codex, Cursor, Copilot) picks up automatically. Per-runtime setup snippets (Claude Code, OpenCode, Cursor, VS Code) are in [docs/agents.md](docs/agents.md).
+Cursor — add to `.cursor/mcp.json`:
 
-## Agent hook (Claude Code / OpenCode)
+```json
+{
+  "mcpServers": {
+    "lanleak": {
+      "command": "npx",
+      "args": ["-y", "lanleak", "mcp"]
+    }
+  }
+}
+```
 
-`hooks/lanleak-posttooluse.js` is a PostToolUse script: after a shell tool call it re-audits listening ports and, if that call opened a new LAN-visible listener, returns a block decision telling the agent to bind loopback or add authentication. It keeps a baseline snapshot between runs (`~/.cache/lanleak/hook-baseline.json`, override with `LANLEAK_HOOK_STATE`), always exits 0, and never breaks the agent workflow.
+VS Code / GitHub Copilot — add to `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "lanleak": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "lanleak", "mcp"]
+    }
+  }
+}
+```
+
+For local development, replace the `npx` command with `node` and the arguments with the absolute path to `bin/lanleak.js` followed by `mcp`.
+
+### 2. PostToolUse hook
+
+MCP gives an agent the ability to request an audit.
+
+The PostToolUse hook adds a different capability: automatically checking for new LAN-visible listeners after shell-tool calls.
+
+Location:
+
+```text
+hooks/lanleak-posttooluse.js
+```
+
+The hook:
+
+- Reads the agent's PostToolUse input.
+- Identifies shell-related tool calls.
+- Audits the current listening ports.
+- Compares the results against the previous baseline.
+- Emits a block-decision JSON message if a new LAN-visible listener appears.
+
+Example decision:
+
+```json
+{
+  "decision": "block",
+  "reason": "lanleak: this tool call opened 1 new LAN-visible listener(s): ollama 0.0.0.0:11434 (probe: ok) — fix: OLLAMA_HOST=127.0.0.1. Bind to 127.0.0.1 instead of a LAN address, or add authentication."
+}
+```
+
+The example is illustrative; the actual reason is generated from the detected listeners.
+
+Claude Code configuration — add to `.claude/settings.json`:
 
 ```json
 {
@@ -84,30 +352,497 @@ Coding agents open most of these ports now, so lanleak is built agent-first: an 
 }
 ```
 
-## Kernel self-test (Linux)
+Hook behavior and limitations:
 
-`node bin/lanleak.js selftest` asks: is CVE-2026-143532 (unprivileged local process taking over a `0.0.0.0` port via a two-bind sequence) exploitable on this kernel? It opens its own dummy `0.0.0.0` listener on an ephemeral port and, from a child process running as the same user, tries to bind `127.0.0.1` over it and receive a loopback connection. No other port is ever touched. On macOS and Windows it reports `not applicable`. Node listeners always carry `SO_REUSEADDR`, so the verdict covers loopback-delivery takeover by a same-user process (the sandboxed-agent scenario), not a full protocol-level exploit proof — see the honest-limits note below.
+- The first run establishes a baseline. It does not report all pre-existing listeners as new.
+- Subsequent shell calls compare against the previous baseline.
+- Non-shell tools are skipped without refreshing the baseline.
+- Unknown or unrecognized tool names are audited anyway.
+- The hook recognizes common shell tool names such as Bash, shell, exec, run_command, cmd, PowerShell, and terminal.
+- The baseline is refreshed on each applicable run.
+- It cannot establish with certainty which specific command created a listener.
+- Failures are swallowed and the hook exits successfully rather than breaking the agent workflow.
 
-## What it does NOT do (honest limits)
+Default state location:
 
-- The kernel self-test is Linux-only and probes only lanleak's own dummy listener; off Linux it reports `not applicable`. Its `hijackable` verdict means a same-user process took over loopback delivery to a wildcard listener (Node listeners always carry `SO_REUSEADDR`) — patch/update the kernel for the full fix.
-- Firewall state is macOS-only and best-effort: `socketfilterfw` state (nonzero = on) with a `system_profiler` fallback (an explicit Mode/State line); anything unrecognized — including a machine with neither source — reads as `unknown`. Linux firewall (ufw/nft) state is not reported.
-- The agent hook compares against its own last baseline, so it warns about _new_ LAN-visible listeners after shell calls; it cannot attribute a port to a specific command with certainty, and the first run only sets the baseline.
-- Windows parsing (`Get-NetTCPConnection`) is fixture-tested but has not been live-verified on a Windows machine yet.
-- Probes are best-effort: timing/connection failures are reported as `refused`/`timeout`/`error`, not as "safe".
-- It never scans other hosts or the internet, never bypasses authentication, and makes no network requests except to your own loopback (and, in `selftest` on Linux, to its own dummy listener).
-- The ignore list (`--ignore <file>`, patterns `app`, `app:port`, `:port`, `#` comments) applies to CLI output (text/JSON/SARIF/card/watch); the MCP tool and agent hook always report the full unfiltered list.
-- `snapshot`/`diff` compare LAN-visible exposures against a saved `--json` snapshot (added / removed / changed by app:port); loopback churn is ignored.
-- No accounts, no telemetry, no uploads.
-
-## Tests
-
+```text
+~/.cache/lanleak/hook-baseline.json
 ```
+
+Override it with:
+
+```bash
+export LANLEAK_HOOK_STATE=/path/to/hook-baseline.json
+```
+
+### 3. AGENTS.md
+
+The repository includes an `AGENTS.md` file.
+
+Agents that automatically read repository-level `AGENTS.md` instructions can pick up lanleak guidance without requiring a separate MCP tool call.
+
+This is useful for coding workflows where agents start local development servers, launch AI models, or create Docker port mappings.
+
+More agent configurations — additional setup examples for Claude Code, OpenCode, Cursor, VS Code, and other MCP clients are available in [docs/agents.md](docs/agents.md).
+
+## Command reference
+
+| Command                   | Description                                                    |
+| ------------------------- | -------------------------------------------------------------- |
+| `lanleak`                 | Run the audit and print a text report                          |
+| `lanleak --json`          | Print JSON                                                     |
+| `lanleak -j`              | JSON shorthand                                                 |
+| `lanleak --sarif`         | Print SARIF 2.1.0                                              |
+| `lanleak --prometheus`    | Print Prometheus exposition metrics                            |
+| `lanleak --strict`        | Exit 1 if a LAN-visible service answers without authentication |
+| `lanleak card`            | Print a counts-only SVG                                        |
+| `lanleak watch`           | Watch for new LAN-visible listeners                            |
+| `lanleak selftest`        | Run the Linux-only kernel self-test                            |
+| `lanleak mcp`             | Start the MCP stdio server                                     |
+| `lanleak --ignore <file>` | Exclude matching listeners from CLI reports                    |
+| `lanleak snapshot [file]` | Save a JSON snapshot, or print it to stdout                    |
+| `lanleak diff <file>`     | Compare the current audit with a saved snapshot                |
+| `lanleak --help`          | Print usage information                                        |
+| `lanleak --version`       | Print the version                                              |
+
+Options can be combined where supported. For example:
+
+```bash
+lanleak diff before.json --json
+lanleak diff before.json --strict
+lanleak --ignore ignored.txt --json
+```
+
+`--strict` sets the process exit code to 1 when the current audit contains a LAN-visible listener with probe result `ok`.
+
+For diff, `--strict` sets exit code 1 when at least one newly added listener has probe result `ok`.
+
+## JSON output
+
+Generate a machine-readable report:
+
+```bash
+lanleak --json > audit.json
+```
+
+The output contains:
+
+- `version`
+- `firewall`
+- `listeners`
+- `counts`
+
+Each listener includes:
+
+- `app`
+- `address`
+- `port`
+- `pid`
+- `command`
+- `classification`
+- `probe`
+- `container`, when Docker enrichment provides one
+
+The counts include:
+
+- `total`
+- `lanVisible`
+- `noAuth`
+
+Example structure:
+
+```json
+{
+  "version": "0.16.0",
+  "firewall": "unknown",
+  "listeners": [
+    {
+      "app": "ollama",
+      "address": "0.0.0.0",
+      "port": 11434,
+      "pid": "1234",
+      "command": "ollama",
+      "classification": "lan-visible",
+      "probe": "ok"
+    }
+  ],
+  "counts": {
+    "total": 1,
+    "lanVisible": 1,
+    "noAuth": 1
+  }
+}
+```
+
+Illustrative structure only. Actual values come from the local audit.
+
+## SARIF output
+
+Generate SARIF 2.1.0:
+
+```bash
+lanleak --sarif > lanleak.sarif
+```
+
+LAN-visible listeners are reported using two rules:
+
+| Rule      | Meaning                                                                          | Severity |
+| --------- | -------------------------------------------------------------------------------- | -------- |
+| `LAN-001` | LAN-visible service answered without authentication                              | Error    |
+| `LAN-002` | Service is LAN-visible but did not answer the unauthenticated probe successfully | Warning  |
+
+The output includes application information, address, port, PID, command, classification, probe result, and firewall state.
+
+The SARIF output can be used in compatible code-scanning workflows.
+
+## Prometheus metrics
+
+Generate Prometheus exposition output:
+
+```bash
+lanleak --prometheus > metrics.prom
+```
+
+The output includes:
+
+| Metric                     | Description                                           |
+| -------------------------- | ----------------------------------------------------- |
+| `lanleak_listeners_total`  | Listening TCP ports by classification                 |
+| `lanleak_noauth_exposures` | LAN-visible services answering without authentication |
+| `lanleak_firewall_on`      | macOS application firewall state, when known          |
+| `lanleak_listener_info`    | Individual listener information                       |
+
+The firewall metric is omitted when the state is unknown.
+
+The output is metrics exposition text, not a continuously running Prometheus exporter.
+
+## Watch mode
+
+Monitor for newly appearing LAN-visible listeners:
+
+```bash
+lanleak watch
+```
+
+Watch mode:
+
+- Performs an initial audit.
+- Establishes a baseline.
+- Re-audits every five seconds.
+- Reports newly appearing LAN-visible listeners.
+- Prints a suggested fix for each new finding.
+
+Example:
+
+```text
+# lanleak watch — baseline: 12 listeners, 2 LAN-visible. Watching every 5s for new LAN-visible listeners. Ctrl+C to stop.
+
+NEW EXPOSURE: ollama 0.0.0.0:11434 [lan-visible] probe: ok — fix: OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)
+```
+
+Stop with:
+
+```text
+Ctrl+C
+```
+
+Watch mode reports new LAN-visible listeners relative to its previous audit. It does not continuously re-report every existing exposure.
+
+## Ignore lists
+
+Use an ignore file to exclude known listeners from CLI output.
+
+```bash
+lanleak --ignore ignored.txt
+```
+
+Example `ignored.txt`:
+
+```text
+# Ignore an application
+ollama
+
+# Ignore an application on one port
+jupyter:8888
+
+# Ignore any application on a specific port
+:5432
+
+# Ignore an application matching a name and any port
+docker:*
+```
+
+Supported patterns:
+
+| Pattern     | Meaning                                          |
+| ----------- | ------------------------------------------------ |
+| `app`       | Match an application, command, or container name |
+| `app:port`  | Match a name and specific port                   |
+| `app:*`     | Match a name on any port                         |
+| `:port`     | Match any listener on a specific port            |
+| `# comment` | Comment                                          |
+| Blank line  | Ignored                                          |
+
+Matching is case-insensitive and uses substring matching for names.
+
+The ignore list applies to CLI output:
+
+- Text
+- JSON
+- SARIF
+- Prometheus
+- SVG card
+- Watch mode
+
+It does not filter the MCP audit or agent hook. Those integrations report the full unfiltered listener list.
+
+## Snapshots and diffs
+
+Capture the current audit:
+
+```bash
+lanleak snapshot before.json
+```
+
+This saves a JSON snapshot.
+
+Without a filename, the snapshot is printed to stdout:
+
+```bash
+lanleak snapshot
+```
+
+Compare against a previous snapshot:
+
+```bash
+lanleak diff before.json
+```
+
+Get JSON output:
+
+```bash
+lanleak diff before.json --json
+```
+
+Example text structure:
+
+```text
+# lanleak diff — vs snapshot
+  ADDED (1):
+    + ollama 0.0.0.0:11434 [lan-visible] probe: ok pid 1234 — fix: ...
+
+  REMOVED (0):
+    (none)
+
+  CHANGED (0):
+    (none)
+
+  +1 added | -0 removed | ~0 changed
+```
+
+Diffing compares LAN-visible listeners using `app:port` as the identity.
+
+It reports:
+
+- added
+- removed
+- changed
+
+A change is reported when the probe result or classification changes.
+
+Loopback-only listener churn is ignored.
+
+## SVG share card
+
+Generate a shareable summary:
+
+```bash
+lanleak card > lanleak.svg
+```
+
+The SVG contains three counts:
+
+- Total listeners
+- LAN-visible listeners
+- LAN-visible listeners answering without authentication
+
+It deliberately excludes:
+
+- Port numbers
+- IP addresses
+- PIDs
+- Application names
+
+The card is designed to share aggregate audit counts without publishing individual listener details.
+
+## Linux kernel self-test
+
+Run:
+
+```bash
+lanleak selftest
+```
+
+This tests whether the Linux kernel permits a particular two-bind behavior associated with CVE-2026-143532.
+
+The test:
+
+1. Creates a dummy wildcard listener on `0.0.0.0`.
+2. Selects an ephemeral port.
+3. Starts a child process running as the same user.
+4. Attempts to bind `127.0.0.1` over that listener.
+5. Attempts a loopback connection.
+6. Determines which socket receives the connection.
+
+The test only touches its own dummy listener. It does not attempt to take over another application's port.
+
+Possible verdicts:
+
+| Verdict           | Meaning                                                                          |
+| ----------------- | -------------------------------------------------------------------------------- |
+| `hijackable`      | The child process received the loopback connection                               |
+| `not-exploitable` | The second bind was refused, or traffic continued reaching the original listener |
+| `inconclusive`    | The test could not establish a reliable result                                   |
+
+On macOS and Windows, the command reports not applicable.
+
+Important interpretation: Node listeners use `SO_REUSEADDR`. Consequently, this test evaluates loopback-delivery takeover by a same-user process under the tested conditions.
+
+A `hijackable` result is not a complete protocol-level exploit demonstration. Update affected kernels rather than treating this test as a substitute for patching.
+
+## Firewall information
+
+On macOS, lanleak attempts to read the application firewall state.
+
+It checks:
+
+```bash
+/usr/libexec/socketfilterfw --getglobalstate
+```
+
+If that does not provide an interpretable result, it attempts:
+
+```bash
+system_profiler SPFirewallDataType
+```
+
+Possible values:
+
+```text
+on
+off
+unknown
+```
+
+The firewall state is best-effort and macOS-only.
+
+Linux firewall configurations such as `ufw` and `nftables` are not inspected.
+
+On Windows, firewall state is not reported.
+
+The state is cached for the lifetime of the process. In watch mode, a firewall change is not picked up until lanleak is restarted.
+
+## Honest limitations
+
+lanleak is intentionally narrow. Understanding what it does not establish is as important as understanding what it reports.
+
+- **Read-only:** It inspects local listening sockets and performs local probes. It does not reconfigure services, change firewall rules, or automatically fix exposure.
+- **No remote scanning:** It does not scan other devices, the internet, or your LAN.
+- **Loopback-only probes:** Authentication checks target `127.0.0.1` on the detected port. They do not test connectivity from another device.
+- **Not a complete authentication audit:** Only configured endpoints are probed. A successful response does not establish that every endpoint is unauthenticated.
+- **LAN-visible is a bind classification:** A wildcard or specific non-loopback bind is classified as LAN-visible. Actual network reachability can depend on firewall rules, routing, interfaces, and other controls.
+- **Best-effort fingerprinting:** Known ports and command names identify common applications, but an unfamiliar process may remain unknown or be identified only by its process name.
+- **Windows live verification pending:** The Windows `Get-NetTCPConnection` parser is covered by captured-output fixtures, but has not yet been live-verified on a Windows machine.
+- **macOS firewall only:** Firewall information is best-effort and does not cover Linux or Windows firewall configurations.
+- **Linux self-test only:** The kernel self-test is not applicable on macOS or Windows.
+- **Agent hook attribution:** The hook compares successive snapshots. It cannot prove which command created a new listener.
+- **Ignore-list scope:** Ignore patterns filter CLI reports, not MCP or hook results.
+- **No telemetry:** No accounts, analytics, telemetry, or uploads.
+
+The tool makes no network requests beyond its own loopback probes and the Linux self-test's own dummy listener.
+
+## Development and tests
+
+Clone the repository:
+
+```bash
+git clone https://github.com/Ehsas317/lanleak.git
+cd lanleak
+```
+
+Run the CLI:
+
+```bash
+node bin/lanleak.js
+```
+
+Run the tests:
+
+```bash
 npm test
 ```
 
-Fixture-based, deterministic, no live network probes (probe behavior is tested against a local loopback server; macOS, Linux, and Windows listener formats are all covered by captured-output fixtures; the kernel verdict logic is unit-tested with injected probe results). A seeded fuzz/chaos suite (`tests/chaos.test.js`) additionally mutates every parser with garbage input and churns real listeners mid-audit, asserting the tool never throws.
+The test suite uses Node's built-in test runner.
+
+It includes:
+
+- Captured macOS `lsof` output fixtures.
+- Captured Linux `ss` output fixtures.
+- Captured Windows `Get-NetTCPConnection` output fixtures.
+- Parser and classification tests.
+- Fingerprinting and Docker enrichment tests.
+- Loopback probe tests.
+- Firewall-state parsing tests.
+- MCP protocol tests.
+- Agent hook behavior tests.
+- Kernel self-test verdict tests using injected probe results.
+- A seeded fuzz/chaos suite that exercises parsers with malformed input and tests listener churn during audits.
+
+The tests do not require scanning external machines or performing live network discovery.
+
+## Project structure
+
+```text
+lanleak/
+├── bin/
+│   └── lanleak.js
+├── src/
+│   └── lanleak.js
+├── hooks/
+│   └── lanleak-posttooluse.js
+├── docs/
+│   └── agents.md
+├── tests/
+│   ├── fixtures/
+│   ├── chaos.test.js
+│   └── lanleak.test.js
+├── AGENTS.md
+├── LICENSE
+├── SECURITY.md
+├── package.json
+├── package-lock.json
+└── README.md
+```
+
+## Requirements
+
+- Node.js 20+
+- macOS, Linux, or Windows
+- Platform-specific listener collection utilities:
+  - macOS: `lsof`
+  - Linux: `ss`
+  - Windows: PowerShell and `Get-NetTCPConnection`
+
+Docker enrichment is optional and requires an available Docker CLI/daemon.
+
+There are no npm runtime dependencies.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
+
+## Security
+
+For security-related reports, see [SECURITY.md](SECURITY.md).
+
+Know what your laptop is serving before you connect it to the café Wi-Fi.
