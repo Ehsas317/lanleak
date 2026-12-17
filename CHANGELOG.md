@@ -1,0 +1,181 @@
+# Changelog
+
+All notable changes to lanleak are recorded here, following
+[Keep a Changelog](https://keepachangelog.com/) headings. Versions follow
+the scheme in [VERSIONING.md](VERSIONING.md).
+
+Git history begins at 0.3.0 — versions 0.1.x–0.2.x were built before the
+repository existed and survive only as npm-registry history.
+
+## [0.19.0] - 2026-12-17
+
+### Added
+
+- Opt-in Host-header acceptance diagnostic (`--check-host-header`):
+  accepted/rejected/inconclusive with evidence and limitations. Explicitly
+  not a DNS-rebinding vulnerability verdict.
+
+## [0.18.0] - 2026-12-17
+
+### Added
+
+- Baseline policy gate (`--policy <file>`): allow-list reusing the ignore
+  grammar; LAN-visible listeners outside the allow set are violations and
+  the process exits 1 (text/JSON output).
+
+## [0.17.0] - 2026-12-17
+
+### Added
+
+- Service-specific security checks via an extensible registry. First
+  check: `ollama-noauth` (pass/fail/unknown with evidence and limitations)
+  in text, JSON, and SARIF properties.
+
+## [0.16.1] - 2026-12-17
+
+### Fixed
+
+- Probes now target the actual bind address for specific-IP listeners
+  (previously always 127.0.0.1, which missed LAN-only no-auth services).
+- Spawn tests skip cleanly on machines without `lsof`/`ss` collectors.
+
+## [0.16.0] - 2026-12-17
+
+### Added
+
+- Prometheus exposition metrics (`--prometheus`): per-classification
+  gauges, no-auth exposure gauge, firewall series, per-listener info
+  metrics with label escaping.
+
+## [0.15.2] - 2026-12-17
+
+### Changed
+
+- npm metadata polish: search-tuned description, keywords,
+  repository/homepage fields. README gained a risk-boundary paragraph.
+  (Published as a MINOR; under VERSIONING.md this is a PATCH-class change.)
+
+## [0.15.1] - 2026-12-17
+
+### Changed
+
+- Version bump only. The 0.15.0 staged-publish slot wedged in npm's
+  backend (invisible to `stage list`, blocking re-publish with E409);
+  0.15.1 was staged fresh and superseded before approval.
+
+## [0.15.0] - 2026-12-17
+
+### Added
+
+- Docker enrichment: entries labeled with container names from
+  `docker ps` when the CLI/daemon is present; silently skipped otherwise.
+
+### Tests
+
+- Seeded chaos/fuzz suite (`tests/chaos.test.js`): mutated-garbage parser
+  fuzzing plus live listener churn mid-audit.
+
+## [0.14.0] - 2026-12-17
+
+### Added
+
+- Snapshot/diff drift detection (`snapshot`, `diff`): added/removed/
+  changed LAN-visible listeners by `app:port`, text and JSON output,
+  `--strict`-aware.
+
+## [0.13.0] - 2026-12-17
+
+### Added
+
+- Agent-friendly everywhere: repo-root `AGENTS.md`, per-runtime setup docs
+  (`docs/agents.md` for Claude Code/OpenCode/Cursor/VS Code), and
+  cross-runtime shell-tool names in the hook gate.
+
+## [0.12.0] - 2026-12-17
+
+### Added
+
+- `--ignore <file>` patterns (`app`, `app:port`, `:port`, `app:*`) to
+  silence known-safe listeners in CLI output.
+
+## [0.11.0] - 2026-12-17
+
+### Added
+
+- `lanleak_selftest` MCP tool reusing the kernel self-test, returning the
+  verdict as structured JSON.
+
+## [0.10.0] - 2026-12-17
+
+### Added
+
+- MCP stdio server (`lanleak mcp`): zero-dependency JSON-RPC with
+  `initialize` (protocol negotiation), `tools/list`, and `tools/call`;
+  `lanleak_audit` returns the `--json` report shape.
+
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- Firewall state via `system_profiler SPFirewallDataType` fallback when
+  `socketfilterfw` is absent (live `on` reading where the binary is
+  missing; `unknown` preserved otherwise).
+
+## [0.8.1] - 2026-12-17
+
+### Fixed
+
+- Ship plain JavaScript instead of TypeScript: Node refuses type
+  stripping for files under `node_modules`, which broke the installed
+  npm bin (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`).
+
+## [0.8.0] - 2026-12-17
+
+### Added
+
+- Best-effort macOS firewall state (`parseFirewallState`, `unknown`
+  fallback) in text/JSON/SARIF output; `audit()` returns
+  `{entries, firewall}`.
+
+### Changed
+
+- Lean npm tarball via the `files` field (tests excluded).
+
+## [0.7.0] - 2026-12-17
+
+### Added
+
+- `lanleak selftest`: Linux two-bind probe for CVE-2026-143532 restricted
+  to the tool's own dummy listener; pure `interpretSelftest` verdict
+  logic; honest not-applicable off Linux.
+
+## [0.6.0] - 2026-12-17
+
+### Added
+
+- PostToolUse agent hook (`hooks/lanleak-posttooluse.js`): baseline-diff
+  decision-block warning when a shell tool call opens a new LAN-visible
+  listener; first run seeds the baseline silently.
+
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- Windows listener parser (`Get-NetTCPConnection` output, fixture-tested)
+  wired into the shared parse/detect pipeline.
+
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- SARIF 2.1.0 output (`--sarif`): LAN-001 (error, LAN-visible + no-auth)
+  and LAN-002 (warning, LAN-visible) rules with structured properties.
+
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- Counts-only SVG share card (`card`) and watch mode (`watch`).
+- First git commit of the project; Linux `ss` parser corrected to read
+  the Local column (not Peer), probe redirects no longer followed,
+  IPv4/IPv6 duplicate collapse.
