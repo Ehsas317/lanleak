@@ -26,7 +26,7 @@ type Entry = {
   probe: "ok" | "protected" | "refused" | "timeout" | "skipped" | "error";
 };
 
-export const VERSION = "0.4.0";
+export const VERSION = "0.5.0";
 
 const APP_PORTS: Record<number, { app: string; probe?: string }> = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -84,7 +84,39 @@ function cleanAddress(address: string): string {
   return address;
 }
 
+export function parseWindowsListeners(raw: string): Listener[] {
+  const listeners: Listener[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("LocalAddress")) continue; // header row
+    // Format-Table rows are "<address> <port> <owningPid>"; the dashed
+    // separator row fails the numeric-port check below and is skipped.
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 2) continue;
+    const port = parseInt(parts[1], 10);
+    if (isNaN(port) || port < 1 || port > 65535) continue;
+    const pidToken = parts[2] || "";
+    const pid = /^\d+$/.test(pidToken) ? pidToken : "";
+    listeners.push({
+      // Get-NetTCPConnection reports the owning PID, not the process name;
+      // fingerprinting by port still identifies the well-known services.
+      command: "",
+      pid,
+      address: cleanAddress(parts[0]),
+      port,
+    });
+  }
+  return listeners;
+}
+
 export function parseListeners(raw: string): Listener[] {
+  // Windows Get-NetTCPConnection table (LocalAddress/LocalPort/OwningProcess)
+  // has its own column layout — detect it before the lsof/ss heuristics.
+  // Neither lsof nor ss output ever contains "OwningProcess".
+  if (/LocalAddress/.test(raw) && /OwningProcess/.test(raw)) {
+    return parseWindowsListeners(raw);
+  }
   const listeners: Listener[] = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -438,8 +470,9 @@ function execOut(cmd: string): string {
       stdio: ["ignore", "pipe", "ignore"],
     });
   } catch (err) {
-    // lsof/ss can exit non-zero while still printing a usable dump — use it.
-    // With no output at all, fail loudly instead of reporting "0 listeners".
+    // lsof/ss/PowerShell can exit non-zero while still printing a usable
+    // dump — use it. With no output at all, fail loudly instead of
+    // reporting "0 listeners".
     const out = (err as { stdout?: unknown } | null)?.stdout;
     if (typeof out === "string" && out.trim()) return out;
     throw new Error(
@@ -449,9 +482,15 @@ function execOut(cmd: string): string {
 }
 
 function runListPorts(): string {
-  return process.platform === "darwin"
-    ? execOut("lsof -nP -iTCP -sTCP:LISTEN")
-    : execOut("ss -Htlnpe");
+  if (process.platform === "darwin") {
+    return execOut("lsof -nP -iTCP -sTCP:LISTEN");
+  }
+  if (process.platform === "win32") {
+    return execOut(
+      'powershell -NoProfile -Command "Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess"',
+    );
+  }
+  return execOut("ss -Htlnpe");
 }
 
 export async function audit(): Promise<Entry[]> {

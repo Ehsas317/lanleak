@@ -8,6 +8,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   parseListeners,
+  parseWindowsListeners,
   classify,
   fingerprint,
   renderText,
@@ -463,6 +464,58 @@ describe("renderJson", () => {
     const parsed = JSON.parse(renderJson(entries, VERSION));
     assert.equal(parsed.counts.lanVisible, 1);
     assert.equal(parsed.counts.noAuth, 1);
+  });
+});
+
+describe("parseWindowsListeners + parseListeners dispatch (Windows)", () => {
+  function winFixture() {
+    return readFileSync(
+      join(repo, "tests", "fixtures", "get-nettcpconnection-win.txt"),
+      "utf8",
+    );
+  }
+
+  it("parses the Get-NetTCPConnection fixture", () => {
+    const listeners = parseWindowsListeners(winFixture());
+    assert.ok(listeners.length >= 6, `expected >= 6, got ${listeners.length}`);
+
+    const ollama = listeners.find((l) => l.port === 11434);
+    assert.ok(ollama);
+    assert.equal(ollama.address, "127.0.0.1");
+    assert.equal(ollama.pid, "1234");
+    assert.equal(classify(ollama.address, ollama.port), "loopback-only");
+    // Windows reports PIDs, not names — the port table must still identify it.
+    assert.equal(fingerprint(ollama.command, ollama.port).app, "ollama");
+
+    const pg = listeners.find((l) => l.port === 5432);
+    assert.ok(pg);
+    assert.equal(pg.address, "0.0.0.0");
+    assert.equal(classify(pg.address, pg.port), "lan-visible");
+    assert.equal(fingerprint(pg.command, pg.port).app, "postgres");
+
+    const ssh = listeners.find((l) => l.port === 22);
+    assert.ok(ssh);
+    assert.equal(ssh.address, "::");
+    assert.equal(classify(ssh.address, ssh.port), "lan-visible");
+
+    const mapped = listeners.find((l) => l.port === 3000);
+    assert.ok(mapped);
+    assert.equal(classify(mapped.address, mapped.port), "loopback-only");
+  });
+
+  it("parseListeners routes the Windows format to the Windows parser", () => {
+    const viaDispatch = parseListeners(winFixture());
+    const direct = parseWindowsListeners(winFixture());
+    assert.equal(viaDispatch.length, direct.length);
+    assert.ok(viaDispatch.length >= 6);
+  });
+
+  it("skips invalid ports in Windows output", () => {
+    const raw =
+      "LocalAddress LocalPort OwningProcess\n" +
+      "------------ --------- -------------\n" +
+      "127.0.0.1 99999 1\n";
+    assert.equal(parseWindowsListeners(raw).length, 0);
   });
 });
 

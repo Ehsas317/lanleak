@@ -29,9 +29,9 @@ Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no depen
 
 ## How it works
 
-1. **Collect** — parses `lsof -nP -iTCP -sTCP:LISTEN` on macOS, `ss -Htlnpe` on Linux. Each row gives the program, PID, bind address, and port.
+1. **Collect** — parses `lsof -nP -iTCP -sTCP:LISTEN` on macOS, `ss -Htlnpe` on Linux, and `Get-NetTCPConnection` on Windows. Each row gives the program/PID, bind address, and port.
 2. **Classify** — `127.*` / `::1` / `localhost` → `loopback-only`; `0.0.0.0` / `*` / `::` / any specific LAN address → `lan-visible`.
-3. **Fingerprint** — port table first (Ollama `:11434`, LM Studio `:1234`, ComfyUI `:8188`, Jupyter `:8888`, Docker `:2375`, …), then command-name matching.
+3. **Fingerprint** — port table first (Ollama `:11434`, LM Studio `:1234`, ComfyUI `:8188`, Jupyter `:8888`, Docker `:2375`, …), then command-name matching. On Windows the port table does the heavy lifting, since `Get-NetTCPConnection` reports PIDs rather than process names.
 4. **Probe (loopback only)** — for known services, one unauthenticated GET to `127.0.0.1:<port>` (1.2 s timeout, redirects never followed; HTTPS retried once if plain HTTP is refused). `ok` means a 2xx answer with no password; `protected` means a redirect, 401, or 403; anything else is reported as-is (`refused`/`timeout`/`error`), never guessed.
 5. **Fix** — one line per LAN-visible finding (e.g. `OLLAMA_HOST=127.0.0.1`, drop `--host`, bind Docker ports to `127.0.0.1`).
 6. **Card** — `card` renders a counts-only SVG (listeners / LAN-visible / no-auth). No ports, addresses, PIDs, or app names ever appear in the card, so it is safe to share.
@@ -40,7 +40,7 @@ Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no depen
 
 - No kernel self-test (the CVE-2026-143532 check is Linux-only and not in this version).
 - No agent hook yet — `watch` covers terminal use; hook integration is a later step.
-- No Windows support yet — parsing is macOS (`lsof`) and Linux (`ss`).
+- Windows parsing (`Get-NetTCPConnection`) is fixture-tested but has not been live-verified on a Windows machine yet.
 - Probes are best-effort: timing/connection failures are reported as `refused`/`timeout`/`error`, not as "safe".
 - It never scans other hosts or the internet, never bypasses authentication, and makes no network requests except to your own loopback.
 - No accounts, no telemetry, no uploads.
@@ -51,7 +51,7 @@ Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no depen
 npm test
 ```
 
-Fixture-based, deterministic, no live network probes (probe behavior is tested against a local loopback server).
+Fixture-based, deterministic, no live network probes (probe behavior is tested against a local loopback server; macOS, Linux, and Windows listener formats are all covered by captured-output fixtures).
 
 ## License
 
