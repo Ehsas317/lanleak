@@ -12,7 +12,7 @@ import net from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.15.0";
+export const VERSION = "0.15.1";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -662,8 +662,8 @@ export function parseIgnorePatterns(text) {
 export function applyIgnoreList(entries, patterns) {
   if (!patterns || patterns.length === 0) return entries;
   return entries.filter((e) => {
-    const haystacks = [e.app || "", e.command || "", e.container || ""].map((s) =>
-      s.toLowerCase(),
+    const haystacks = [e.app || "", e.command || "", e.container || ""].map(
+      (s) => s.toLowerCase(),
     );
     return !patterns.some((p) => {
       const nameOk =
@@ -733,7 +733,6 @@ export function renderDiffText(diff) {
   return lines.join("\n");
 }
 
-
 export function parseDockerPorts(raw) {
   const mappings = [];
   for (const line of String(raw).split(/\r?\n/)) {
@@ -747,7 +746,9 @@ export function parseDockerPorts(raw) {
     const portsField = tokens.slice(1).join("");
     for (const part of portsField.split(",")) {
       // Accepts "[::]:8080->80/tcp", "0.0.0.0:9000-9002->9000-9002/tcp", ...
-      const m = part.match(/^(?:.*?:)?(\d+)(?:-\d+)?->(\d+)(?:-\d+)?\/(tcp|udp)$/i);
+      const m = part.match(
+        /^(?:.*?:)?(\d+)(?:-\d+)?->(\d+)(?:-\d+)?\/(tcp|udp)$/i,
+      );
       if (!m) continue;
       if (m[3].toLowerCase() !== "tcp") continue; // audit is TCP-only
       mappings.push({
@@ -783,7 +784,6 @@ function dockerPortMappings() {
   }
 }
 
-
 export async function audit(opts = {}) {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
@@ -802,7 +802,10 @@ export async function audit(opts = {}) {
       };
     }),
   );
-  const enriched = applyDockerEnrichment(sortEntries(entries), dockerPortMappings());
+  const enriched = applyDockerEnrichment(
+    sortEntries(entries),
+    dockerPortMappings(),
+  );
   const visible = applyIgnoreList(enriched, opts.ignore || []);
   return { entries: visible, firewall: firewallState() };
 }
@@ -1156,7 +1159,9 @@ export async function main(argv = process.argv.slice(2)) {
     const v = args[i + 1];
     return v && !v.startsWith("-") ? v : null;
   };
-  const snapshotPath = args.includes("snapshot") ? afterToken("snapshot") : null;
+  const snapshotPath = args.includes("snapshot")
+    ? afterToken("snapshot")
+    : null;
   const diffPath = args.includes("diff") ? afterToken("diff") : null;
   const unknown = args.filter(
     (a) =>
@@ -1215,8 +1220,9 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     if (args.includes("snapshot")) {
-      const { entries: snapEntries, firewall: snapFirewall } =
-        await audit({ ignore: ignorePatterns });
+      const { entries: snapEntries, firewall: snapFirewall } = await audit({
+        ignore: ignorePatterns,
+      });
       const snapText = renderJson(snapEntries, VERSION, snapFirewall);
       if (snapshotPath) {
         try {
