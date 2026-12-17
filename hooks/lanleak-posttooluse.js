@@ -21,7 +21,7 @@ import {
   hookDecision,
   isShellToolName,
   parseHookInput,
-} from "../src/lanleak.ts";
+} from "../src/lanleak.js";
 
 const STATE =
   process.env.LANLEAK_HOOK_STATE ||

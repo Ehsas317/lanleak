@@ -26,7 +26,7 @@ node bin/lanleak.js watch      # watch for new LAN-visible listeners (Ctrl+C to 
 node bin/lanleak.js selftest   # Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
 ```
 
-Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no dependencies).
+Requires Node ≥ 20 (no build step, no dependencies).
 
 ## How it works
 

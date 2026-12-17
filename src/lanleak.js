@@ -10,26 +10,26 @@ import { execSync, spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import net from "node:net";
 
-type Listener = {
-  command: string;
-  pid: string;
-  address: string;
-  port: number;
-};
+                 
+                  
+              
+                  
+               
+  
 
-type Entry = {
-  app: string;
-  address: string;
-  port: number;
-  pid: string;
-  command: string;
-  classification: "loopback-only" | "lan-visible" | "unknown";
-  probe: "ok" | "protected" | "refused" | "timeout" | "skipped" | "error";
-};
+              
+              
+                  
+               
+              
+                  
+                                                              
+                                                                          
+  
 
-export const VERSION = "0.8.0";
+export const VERSION = "0.8.1";
 
-const APP_PORTS: Record<number, { app: string; probe?: string }> = {
+const APP_PORTS                                                  = {
   11434: { app: "ollama", probe: "/api/tags" },
   1234: { app: "lm studio", probe: "/v1/models" },
   8188: { app: "comfyui", probe: "/system_stats" },
@@ -41,9 +41,9 @@ const APP_PORTS: Record<number, { app: string; probe?: string }> = {
 };
 
 function appFor(
-  command: string,
-  port: number,
-): { app: string; probe?: string } {
+  command        ,
+  port        ,
+)                                  {
   const known = APP_PORTS[port];
   if (known) return known;
   const cmd = (command || "").toLowerCase();
@@ -68,7 +68,7 @@ function appFor(
   return { app: command || "unknown" };
 }
 
-function stripBrackets(address: string): string {
+function stripBrackets(address        )         {
   address = address.trim();
   if (address.length >= 2 && address.startsWith("[") && address.endsWith("]")) {
     return address.slice(1, -1);
@@ -76,7 +76,7 @@ function stripBrackets(address: string): string {
   return address;
 }
 
-function cleanAddress(address: string): string {
+function cleanAddress(address        )         {
   address = stripBrackets(address);
   address = address.toLowerCase();
   // IPv4-mapped IPv6 loopback: ::ffff:127.0.0.1
@@ -85,8 +85,8 @@ function cleanAddress(address: string): string {
   return address;
 }
 
-export function parseWindowsListeners(raw: string): Listener[] {
-  const listeners: Listener[] = [];
+export function parseWindowsListeners(raw        )             {
+  const listeners             = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -111,14 +111,14 @@ export function parseWindowsListeners(raw: string): Listener[] {
   return listeners;
 }
 
-export function parseListeners(raw: string): Listener[] {
+export function parseListeners(raw        )             {
   // Windows Get-NetTCPConnection table (LocalAddress/LocalPort/OwningProcess)
   // has its own column layout — detect it before the lsof/ss heuristics.
   // Neither lsof nor ss output ever contains "OwningProcess".
   if (/LocalAddress/.test(raw) && /OwningProcess/.test(raw)) {
     return parseWindowsListeners(raw);
   }
-  const listeners: Listener[] = [];
+  const listeners             = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -162,9 +162,9 @@ export function parseListeners(raw: string): Listener[] {
 }
 
 export function classify(
-  address: string,
-  port: number,
-): "loopback-only" | "lan-visible" | "unknown" {
+  address        ,
+  port        ,
+)                                              {
   if (!address || !Number.isInteger(port) || port < 1 || port > 65535)
     return "unknown";
   const a = cleanAddress(address);
@@ -182,13 +182,13 @@ export function classify(
 }
 
 export function fingerprint(
-  command: string,
-  port: number,
-): { app: string; probe?: string } {
+  command        ,
+  port        ,
+)                                  {
   return appFor(command, port);
 }
 
-function fixFor(app: string, address: string): string {
+function fixFor(app        , address        )         {
   const lower = (app || "").toLowerCase();
   if (lower.includes("ollama"))
     return "OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)";
@@ -221,7 +221,7 @@ function fixFor(app: string, address: string): string {
   return `bind to 127.0.0.1 instead of <${address}>`;
 }
 
-function statusToProbe(status: number): Entry["probe"] {
+function statusToProbe(status        )                 {
   if (status >= 200 && status < 300) return "ok";
   // A redirect (usually to a login page) or an auth demand means the service
   // did not serve data without credentials — that is "protected", not "ok".
@@ -231,10 +231,10 @@ function statusToProbe(status: number): Entry["probe"] {
 }
 
 async function probeOnce(
-  scheme: string,
-  port: number,
-  path: string,
-): Promise<Entry["probe"]> {
+  scheme        ,
+  port        ,
+  path        ,
+)                          {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1200);
   try {
@@ -256,9 +256,9 @@ async function probeOnce(
 }
 
 export async function probeService(
-  port: number,
-  path: string,
-): Promise<Entry["probe"]> {
+  port        ,
+  path        ,
+)                          {
   try {
     return await probeOnce("http", port, path);
   } catch (err) {
@@ -274,9 +274,9 @@ export async function probeService(
   }
 }
 
-export function dedupeListeners(listeners: Listener[]): Listener[] {
-  const seen = new Set<string>();
-  const out: Listener[] = [];
+export function dedupeListeners(listeners            )             {
+  const seen = new Set        ();
+  const out             = [];
   for (const l of listeners) {
     // IPv4 + IPv6 wildcard sockets for the same process/port are one exposure.
     const key = `${l.command}|${l.pid}|${l.port}|${classify(l.address, l.port)}`;
@@ -287,8 +287,8 @@ export function dedupeListeners(listeners: Listener[]): Listener[] {
   return out;
 }
 
-export function sortEntries(entries: Entry[]): Entry[] {
-  const rank = (c: Entry["classification"]) =>
+export function sortEntries(entries         )          {
+  const rank = (c                         ) =>
     c === "lan-visible" ? 0 : c === "loopback-only" ? 1 : 2;
   return [...entries].sort(
     (a, b) =>
@@ -298,13 +298,13 @@ export function sortEntries(entries: Entry[]): Entry[] {
   );
 }
 
-export function hasExposure(entries: Entry[]): boolean {
+export function hasExposure(entries         )          {
   return entries.some(
     (e) => e.classification === "lan-visible" && e.probe === "ok",
   );
 }
 
-export function exposureKeys(entries: Entry[]): Set<string> {
+export function exposureKeys(entries         )              {
   return new Set(
     entries
       .filter((e) => e.classification === "lan-visible")
@@ -312,7 +312,7 @@ export function exposureKeys(entries: Entry[]): Set<string> {
   );
 }
 
-export function diffNewExposures(prev: Entry[], next: Entry[]): Entry[] {
+export function diffNewExposures(prev         , next         )          {
   const seen = exposureKeys(prev);
   return next.filter(
     (e) =>
@@ -320,9 +320,9 @@ export function diffNewExposures(prev: Entry[], next: Entry[]): Entry[] {
   );
 }
 
-export function parseHookInput(raw: string): { toolName: string } | null {
+export function parseHookInput(raw        )                              {
   try {
-    const parsed = JSON.parse(raw) as { tool_name?: unknown } | null;
+    const parsed = JSON.parse(raw)                                  ;
     if (parsed && typeof parsed === "object") {
       return {
         toolName: typeof parsed.tool_name === "string" ? parsed.tool_name : "",
@@ -334,7 +334,7 @@ export function parseHookInput(raw: string): { toolName: string } | null {
   return null;
 }
 
-export function isShellToolName(toolName: string): boolean {
+export function isShellToolName(toolName        )          {
   const t = (toolName || "").toLowerCase();
   // Empty/unknown tool names audit by default: warning late beats never.
   return (
@@ -347,9 +347,9 @@ export function isShellToolName(toolName: string): boolean {
 }
 
 export function hookDecision(
-  prev: Entry[],
-  current: Entry[],
-): { blocked: boolean; reason?: string; fresh: Entry[] } {
+  prev         ,
+  current         ,
+)                                                        {
   const fresh = diffNewExposures(prev, current);
   if (fresh.length === 0) return { blocked: false, fresh };
   const lines = fresh.map(
@@ -366,23 +366,23 @@ export function hookDecision(
   };
 }
 
-export type SelftestProbe = {
-  childBindOk: boolean;
-  childBindRefused: boolean;
-  childGotConnection: boolean;
-  parentGotConnection: boolean;
-};
+                             
+                       
+                            
+                              
+                               
+  
 
-export type SelftestVerdict = {
-  status: "hijackable" | "not-exploitable" | "inconclusive";
-  detail: string;
-};
+                               
+                                                            
+                 
+  
 
-export type SelftestResult =
-  | { applicable: false; reason: string }
-  | { applicable: true; verdict: SelftestVerdict };
+                            
+                                         
+                                                   
 
-export function interpretSelftest(probe: SelftestProbe): SelftestVerdict {
+export function interpretSelftest(probe               )                  {
   if (probe.childGotConnection) {
     return {
       status: "hijackable",
@@ -422,9 +422,9 @@ export function interpretSelftest(probe: SelftestProbe): SelftestVerdict {
   };
 }
 
-export type FirewallState = "on" | "off" | "unknown";
+                                                     
 
-export function parseFirewallState(raw: string): FirewallState {
+export function parseFirewallState(raw        )                {
   const text = (raw || "").toLowerCase();
   if (!text.trim()) return "unknown";
   // `socketfilterfw --getglobalstate` prints e.g. "State = 2". We read any
@@ -441,10 +441,10 @@ export function parseFirewallState(raw: string): FirewallState {
 }
 
 export function renderText(
-  entries: Entry[],
-  firewall: FirewallState = "unknown",
-): string {
-  const lines: string[] = ["# lanleak — what your laptop is serving"];
+  entries         ,
+  firewall                = "unknown",
+)         {
+  const lines           = ["# lanleak — what your laptop is serving"];
   if (firewall !== "unknown") lines.push(`  firewall: ${firewall}`);
   for (const e of entries) {
     lines.push(
@@ -463,10 +463,10 @@ export function renderText(
 }
 
 export function renderJson(
-  entries: Entry[],
-  version: string,
-  firewall: FirewallState = "unknown",
-): string {
+  entries         ,
+  version        ,
+  firewall                = "unknown",
+)         {
   return JSON.stringify(
     {
       version,
@@ -495,10 +495,10 @@ export function renderJson(
 }
 
 export function renderSarif(
-  entries: Entry[],
-  version: string,
-  firewall: FirewallState = "unknown",
-): string {
+  entries         ,
+  version        ,
+  firewall                = "unknown",
+)         {
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
@@ -574,7 +574,7 @@ export function renderSarif(
   return JSON.stringify(sarif, null, 2);
 }
 
-export function renderCard(entries: Entry[], version: string): string {
+export function renderCard(entries         , version        )         {
   // Counts only, by construction: no addresses, ports, PIDs, or app names
   // are ever interpolated into the card, so it is safe to share publicly.
   const total = entries.length;
@@ -584,7 +584,7 @@ export function renderCard(entries: Entry[], version: string): string {
   const noAuth = entries.filter(
     (e) => e.classification === "lan-visible" && e.probe === "ok",
   ).length;
-  const stat = (x: number, value: number, color: string, label: string) =>
+  const stat = (x        , value        , color        , label        ) =>
     `<text x="${x}" y="212" font-family="monospace" font-size="76" font-weight="bold" fill="${color}">${value}</text>` +
     `<text x="${x}" y="250" font-family="monospace" font-size="18" fill="#94a3b8">${label}</text>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="880" height="360" viewBox="0 0 880 360" role="img" aria-label="lanleak audit counts">
@@ -598,7 +598,7 @@ export function renderCard(entries: Entry[], version: string): string {
 </svg>`;
 }
 
-function execOut(cmd: string): string {
+function execOut(cmd        )         {
   try {
     return execSync(cmd, {
       encoding: "utf8",
@@ -608,7 +608,7 @@ function execOut(cmd: string): string {
     // lsof/ss/PowerShell can exit non-zero while still printing a usable
     // dump — use it. With no output at all, fail loudly instead of
     // reporting "0 listeners".
-    const out = (err as { stdout?: unknown } | null)?.stdout;
+    const out = (err                               )?.stdout;
     if (typeof out === "string" && out.trim()) return out;
     throw new Error(
       `could not list listening ports (${cmd.split(" ")[0]} failed)`,
@@ -616,7 +616,7 @@ function execOut(cmd: string): string {
   }
 }
 
-function runListPorts(): string {
+function runListPorts()         {
   if (process.platform === "darwin") {
     return execOut("lsof -nP -iTCP -sTCP:LISTEN");
   }
@@ -628,7 +628,7 @@ function runListPorts(): string {
   return execOut("ss -Htlnpe");
 }
 
-export function firewallState(): FirewallState {
+export function firewallState()                {
   if (process.platform !== "darwin") return "unknown";
   try {
     const out = execSync("/usr/libexec/socketfilterfw --getglobalstate", {
@@ -638,7 +638,7 @@ export function firewallState(): FirewallState {
     });
     return parseFirewallState(out);
   } catch (err) {
-    const out = (err as { stdout?: unknown } | null)?.stdout;
+    const out = (err                               )?.stdout;
     if (typeof out === "string" && out.trim()) {
       return parseFirewallState(out);
     }
@@ -648,10 +648,10 @@ export function firewallState(): FirewallState {
   }
 }
 
-export async function audit(): Promise<{
-  entries: Entry[];
-  firewall: FirewallState;
-}> {
+export async function audit()           
+                   
+                          
+   {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
   const entries = await Promise.all(
@@ -666,7 +666,7 @@ export async function audit(): Promise<{
         command: l.command,
         classification: classify(l.address, l.port),
         probe: state,
-      } as Entry;
+      }         ;
     }),
   );
   return { entries: sortEntries(entries), firewall: firewallState() };
@@ -696,7 +696,7 @@ server.listen(port, "127.0.0.1", () => {
 });
 `;
 
-export async function runKernelSelftest(): Promise<SelftestResult> {
+export async function runKernelSelftest()                          {
   if (process.platform !== "linux") {
     return {
       applicable: false,
@@ -711,7 +711,7 @@ export async function runKernelSelftest(): Promise<SelftestResult> {
     parentGotConnection = true;
     sock.destroy();
   });
-  await new Promise<void>((resolve, reject) => {
+  await new Promise      ((resolve, reject) => {
     dummy.once("error", reject);
     dummy.listen(0, "0.0.0.0", () => resolve());
   });
@@ -738,14 +738,14 @@ export async function runKernelSelftest(): Promise<SelftestResult> {
     );
     let buf = "";
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
+    child.stdout.on("data", (chunk        ) => {
       buf += chunk;
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
       for (const line of lines) {
         if (!line.trim()) continue;
         try {
-          const msg = JSON.parse(line) as { type?: string };
+          const msg = JSON.parse(line)                     ;
           if (msg.type === "listening") childBindOk = true;
           else if (msg.type === "connection") childGotConnection = true;
           else if (msg.type === "bind-error") childBindRefused = true;
@@ -764,7 +764,7 @@ export async function runKernelSelftest(): Promise<SelftestResult> {
       await new Promise((r) => setTimeout(r, 25));
     }
     if (childBindOk) {
-      await new Promise<void>((resolve) => {
+      await new Promise      ((resolve) => {
         const sock = net.connect(port, "127.0.0.1", () => {
           sock.destroy();
           resolve();
@@ -800,22 +800,22 @@ const WATCH_INTERVAL_MS = 5000;
 const USAGE = `lanleak — what is your laptop serving to the café Wi-Fi?
 
 Usage:
-  node src/lanleak.ts            run the audit and print a report
-  node src/lanleak.ts --json     run the audit and print JSON
-  node src/lanleak.ts --sarif    print SARIF 2.1.0 (for code-scanning upload)
-  node src/lanleak.ts --strict   exit 1 if any LAN-visible service answers with no auth
-  node src/lanleak.ts card       print a counts-only SVG share card
-  node src/lanleak.ts watch      watch for new LAN-visible listeners (Ctrl+C to stop)
-  node src/lanleak.ts selftest   Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
-  node src/lanleak.ts --help     print this usage
-  node src/lanleak.ts --version
+  node src/lanleak.js            run the audit and print a report
+  node src/lanleak.js --json     run the audit and print JSON
+  node src/lanleak.js --sarif    print SARIF 2.1.0 (for code-scanning upload)
+  node src/lanleak.js --strict   exit 1 if any LAN-visible service answers with no auth
+  node src/lanleak.js card       print a counts-only SVG share card
+  node src/lanleak.js watch      watch for new LAN-visible listeners (Ctrl+C to stop)
+  node src/lanleak.js selftest   Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
+  node src/lanleak.js --help     print this usage
+  node src/lanleak.js --version
 
 Everything is local: the audit reads your own listening ports and probes them on loopback.
 `;
 
 export async function main(
-  argv: string[] = process.argv.slice(2),
-): Promise<void> {
+  argv           = process.argv.slice(2),
+)                {
   const known = new Set([
     "--help",
     "-h",
