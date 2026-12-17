@@ -12,7 +12,7 @@ import net from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.15.1";
+export const VERSION = "0.15.2";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },

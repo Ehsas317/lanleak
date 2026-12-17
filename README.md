@@ -4,6 +4,8 @@
 
 Your laptop is serving more than you think. One command shows every port your AI stack opened to the café Wi-Fi, which ones need no password, and the fix.
 
+lanleak shows which services are listening on your laptop, identifies the applications behind them, and distinguishes loopback-only services from services bound to network interfaces. It also probes detected services through loopback to check whether they respond without authentication, then suggests a practical restriction. It does not remotely scan other devices, exploit services, or prove that a LAN-visible service is accessible from every device on the network — LAN-visible means bound beyond loopback, not guaranteed reachable from everywhere.
+
 ```
 # lanleak — what your laptop is serving
   ollama  *:11434  [lan-visible]  probe: ok  pid 1234

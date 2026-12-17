@@ -1,7 +1,7 @@
 {
   "name": "lanleak",
-  "version": "0.15.1",
-  "description": "What is your laptop serving to the café Wi-Fi? One command lists every listening port, what serves it, and whether it needs no password.",
+  "version": "0.15.2",
+  "description": "Find LAN-exposed ports, identify local dev/AI services, check for unauthenticated access, and show how to restrict them.",
   "type": "module",
   "bin": {
     "lanleak": "bin/lanleak.js"
@@ -22,5 +22,20 @@
     "start": "node bin/lanleak.js",
     "test": "node --test tests/"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": [
+    "port-scanner",
+    "network-security",
+    "local-network",
+    "service-discovery",
+    "ollama",
+    "comfyui",
+    "jupyter",
+    "lan"
+  ],
+  "homepage": "https://github.com/Ehsas317/lanleak",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ehsas317/lanleak.git"
+  }
 }
