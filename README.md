@@ -30,7 +30,7 @@ Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no depen
 
 ## How it works
 
-1. **Collect** — parses `lsof -nP -iTCP -sTCP:LISTEN` on macOS, `ss -Htlnpe` on Linux, and `Get-NetTCPConnection` on Windows. Each row gives the program/PID, bind address, and port.
+1. **Collect** — parses `lsof -nP -iTCP -sTCP:LISTEN` on macOS, `ss -Htlnpe` on Linux, and `Get-NetTCPConnection` on Windows. Each row gives the program/PID, bind address, and port. On macOS it also reads the application-firewall global state (`socketfilterfw --getglobalstate`, best-effort) and reports it in text/JSON/SARIF output; when the binary is absent or its output can't be interpreted it reports `unknown` instead of guessing.
 2. **Classify** — `127.*` / `::1` / `localhost` → `loopback-only`; `0.0.0.0` / `*` / `::` / any specific LAN address → `lan-visible`.
 3. **Fingerprint** — port table first (Ollama `:11434`, LM Studio `:1234`, ComfyUI `:8188`, Jupyter `:8888`, Docker `:2375`, …), then command-name matching. On Windows the port table does the heavy lifting, since `Get-NetTCPConnection` reports PIDs rather than process names.
 4. **Probe (loopback only)** — for known services, one unauthenticated GET to `127.0.0.1:<port>` (1.2 s timeout, redirects never followed; HTTPS retried once if plain HTTP is refused). `ok` means a 2xx answer with no password; `protected` means a redirect, 401, or 403; anything else is reported as-is (`refused`/`timeout`/`error`), never guessed.
@@ -66,6 +66,7 @@ Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no depen
 ## What it does NOT do (honest limits)
 
 - The kernel self-test is Linux-only and probes only lanleak's own dummy listener; off Linux it reports `not applicable`. Its `hijackable` verdict means a same-user process took over loopback delivery to a wildcard listener (Node listeners always carry `SO_REUSEADDR`) — patch/update the kernel for the full fix.
+- Firewall state is macOS-only and best-effort: `State = 0` reads as off, any nonzero state as on; unrecognized output (or a missing `socketfilterfw` binary) reads as `unknown`. Linux firewall (ufw/nft) state is not reported.
 - The agent hook compares against its own last baseline, so it warns about _new_ LAN-visible listeners after shell calls; it cannot attribute a port to a specific command with certainty, and the first run only sets the baseline.
 - Windows parsing (`Get-NetTCPConnection`) is fixture-tested but has not been live-verified on a Windows machine yet.
 - Probes are best-effort: timing/connection failures are reported as `refused`/`timeout`/`error`, not as "safe".

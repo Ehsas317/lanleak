@@ -53,7 +53,7 @@ async function main() {
   }
   if (!Array.isArray(prev)) prev = null;
 
-  const current = await audit();
+  const { entries: current } = await audit();
   try {
     mkdirSync(dirname(STATE), { recursive: true });
     writeFileSync(STATE, JSON.stringify(current));

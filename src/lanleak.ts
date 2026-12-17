@@ -27,7 +27,7 @@ type Entry = {
   probe: "ok" | "protected" | "refused" | "timeout" | "skipped" | "error";
 };
 
-export const VERSION = "0.7.0";
+export const VERSION = "0.8.0";
 
 const APP_PORTS: Record<number, { app: string; probe?: string }> = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -422,8 +422,30 @@ export function interpretSelftest(probe: SelftestProbe): SelftestVerdict {
   };
 }
 
-export function renderText(entries: Entry[]): string {
+export type FirewallState = "on" | "off" | "unknown";
+
+export function parseFirewallState(raw: string): FirewallState {
+  const text = (raw || "").toLowerCase();
+  if (!text.trim()) return "unknown";
+  // `socketfilterfw --getglobalstate` prints e.g. "State = 2". We read any
+  // explicit nonzero state as enabled and zero as disabled. Anything we
+  // cannot confidently interpret stays "unknown" rather than a guess —
+  // a wrong "off" on a security tool is worse than no answer.
+  if (/firewall is disabled/.test(text) || /state\s*=\s*0(?!\d)/.test(text)) {
+    return "off";
+  }
+  if (/firewall is enabled/.test(text) || /state\s*=\s*[1-9]\d*/.test(text)) {
+    return "on";
+  }
+  return "unknown";
+}
+
+export function renderText(
+  entries: Entry[],
+  firewall: FirewallState = "unknown",
+): string {
   const lines: string[] = ["# lanleak — what your laptop is serving"];
+  if (firewall !== "unknown") lines.push(`  firewall: ${firewall}`);
   for (const e of entries) {
     lines.push(
       `  ${e.app}  ${e.address}:${e.port}  [${e.classification}]  probe: ${e.probe}  pid ${e.pid || "-"}`,
@@ -440,10 +462,15 @@ export function renderText(entries: Entry[]): string {
   return lines.join("\n");
 }
 
-export function renderJson(entries: Entry[], version: string): string {
+export function renderJson(
+  entries: Entry[],
+  version: string,
+  firewall: FirewallState = "unknown",
+): string {
   return JSON.stringify(
     {
       version,
+      firewall,
       listeners: entries.map((e) => ({
         app: e.app,
         address: e.address,
@@ -467,7 +494,11 @@ export function renderJson(entries: Entry[], version: string): string {
   );
 }
 
-export function renderSarif(entries: Entry[], version: string): string {
+export function renderSarif(
+  entries: Entry[],
+  version: string,
+  firewall: FirewallState = "unknown",
+): string {
   const sarif = {
     $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
@@ -536,6 +567,7 @@ export function renderSarif(entries: Entry[], version: string): string {
               },
             };
           }),
+        properties: { firewall },
       },
     ],
   };
@@ -596,7 +628,30 @@ function runListPorts(): string {
   return execOut("ss -Htlnpe");
 }
 
-export async function audit(): Promise<Entry[]> {
+export function firewallState(): FirewallState {
+  if (process.platform !== "darwin") return "unknown";
+  try {
+    const out = execSync("/usr/libexec/socketfilterfw --getglobalstate", {
+      encoding: "utf8",
+      timeout: 3000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return parseFirewallState(out);
+  } catch (err) {
+    const out = (err as { stdout?: unknown } | null)?.stdout;
+    if (typeof out === "string" && out.trim()) {
+      return parseFirewallState(out);
+    }
+    // Binary absent or failed (e.g. newer macOS without socketfilterfw):
+    // report unknown, never guess.
+    return "unknown";
+  }
+}
+
+export async function audit(): Promise<{
+  entries: Entry[];
+  firewall: FirewallState;
+}> {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
   const entries = await Promise.all(
@@ -614,7 +669,7 @@ export async function audit(): Promise<Entry[]> {
       } as Entry;
     }),
   );
-  return sortEntries(entries);
+  return { entries: sortEntries(entries), firewall: firewallState() };
 }
 
 // Probe child for the kernel self-test: tries to bind 127.0.0.1:<port> over
@@ -811,7 +866,7 @@ export async function main(
       }
       return;
     }
-    const entries = await audit();
+    const { entries, firewall } = await audit();
     if (watch) {
       const lanCount = entries.filter(
         (e) => e.classification === "lan-visible",
@@ -823,7 +878,7 @@ export async function main(
       let prev = entries;
       const tick = async () => {
         try {
-          const cur = await audit();
+          const { entries: cur } = await audit();
           for (const e of diffNewExposures(prev, cur)) {
             console.log(
               `NEW EXPOSURE: ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} — fix: ${fixFor(e.app, e.address)}`,
@@ -845,9 +900,9 @@ export async function main(
       console.log(renderCard(entries, VERSION));
       return;
     }
-    if (sarif) console.log(renderSarif(entries, VERSION));
-    else if (json) console.log(renderJson(entries, VERSION));
-    else console.log(renderText(entries));
+    if (sarif) console.log(renderSarif(entries, VERSION, firewall));
+    else if (json) console.log(renderJson(entries, VERSION, firewall));
+    else console.log(renderText(entries, firewall));
     if (strict && hasExposure(entries)) process.exitCode = 1;
   } catch (err) {
     console.error(

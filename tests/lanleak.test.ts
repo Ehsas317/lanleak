@@ -25,6 +25,8 @@ import {
   isShellToolName,
   hookDecision,
   interpretSelftest,
+  parseFirewallState,
+  firewallState,
   VERSION,
 } from "../src/lanleak.ts";
 
@@ -681,6 +683,64 @@ describe("interpretSelftest (kernel two-bind decisions)", () => {
     );
     assert.match(out, /selftest/);
     assert.match(out, /not applicable|hijackable|not-exploitable|inconclusive/);
+  });
+});
+
+describe("firewall state (best-effort)", () => {
+  it("parseFirewallState reads explicit on/off signals", () => {
+    assert.equal(parseFirewallState("State = 2\n"), "on");
+    assert.equal(parseFirewallState("State = 1\n"), "on");
+    assert.equal(parseFirewallState("State = 0\n"), "off");
+    assert.equal(parseFirewallState("Firewall is enabled.\n"), "on");
+    assert.equal(parseFirewallState("Firewall is disabled.\n"), "off");
+  });
+
+  it("parseFirewallState stays unknown on anything unrecognized", () => {
+    assert.equal(parseFirewallState(""), "unknown");
+    assert.equal(parseFirewallState("State = \n"), "unknown");
+    assert.equal(parseFirewallState("garbage output"), "unknown");
+    assert.equal(parseFirewallState("total garbage 12345"), "unknown");
+  });
+
+  it("firewallState() never guesses: unknown off macOS, valid value on it", () => {
+    const state = firewallState();
+    assert.ok(
+      ["on", "off", "unknown"].includes(state),
+      `unexpected firewall state: ${state}`,
+    );
+    if (process.platform !== "darwin") {
+      assert.equal(state, "unknown");
+    }
+  });
+
+  it("renderText shows the firewall only when known", () => {
+    const entries = fixtureEntries();
+    assert.match(renderText(entries, "on"), /firewall: on/);
+    assert.match(renderText(entries, "off"), /firewall: off/);
+    assert.ok(
+      !renderText(entries).includes("firewall:"),
+      "unknown omits the line entirely",
+    );
+    assert.ok(
+      !renderText(entries, "unknown").includes("firewall:"),
+      "explicit unknown also omits the line",
+    );
+  });
+
+  it("renderJson carries the firewall field (default unknown)", () => {
+    const entries = fixtureEntries();
+    assert.equal(
+      JSON.parse(renderJson(entries, VERSION, "off")).firewall,
+      "off",
+    );
+    assert.equal(JSON.parse(renderJson(entries, VERSION)).firewall, "unknown");
+  });
+
+  it("renderSarif carries the firewall in run properties", () => {
+    const doc = JSON.parse(renderSarif(fixtureEntries(), VERSION, "on"));
+    assert.equal(doc.runs[0].properties.firewall, "on");
+    const fallback = JSON.parse(renderSarif(fixtureEntries(), VERSION));
+    assert.equal(fallback.runs[0].properties.firewall, "unknown");
   });
 });
 
