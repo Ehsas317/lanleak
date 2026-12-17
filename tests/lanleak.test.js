@@ -791,14 +791,16 @@ describe("MCP server", () => {
     assert.equal(fallback.result.protocolVersion, "2025-03-26");
   });
 
-  it("tools/list exposes lanleak_audit with an object schema", async () => {
+  it("tools/list exposes lanleak_audit and lanleak_selftest with object schemas", async () => {
     const res = await handleMcpRequest(
       { jsonrpc: "2.0", id: 3, method: "tools/list", params: {} },
       fakeAudit,
     );
-    assert.equal(res.result.tools.length, 1);
+    assert.equal(res.result.tools.length, 2);
     assert.equal(res.result.tools[0].name, "lanleak_audit");
     assert.equal(res.result.tools[0].inputSchema.type, "object");
+    assert.equal(res.result.tools[1].name, "lanleak_selftest");
+    assert.equal(res.result.tools[1].inputSchema.type, "object");
   });
 
   it("tools/call returns the existing JSON shape (text + structuredContent)", async () => {
@@ -850,6 +852,68 @@ describe("MCP server", () => {
     assert.equal(parsed.error.code, -32700);
   });
 
+  it("tools/call lanleak_selftest returns the verdict as structured JSON", async () => {
+    const fakeSelftest = async () => ({
+      applicable: true,
+      verdict: { status: "not-exploitable", detail: "fake detail" },
+    });
+    const res = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 8,
+        method: "tools/call",
+        params: { name: "lanleak_selftest", arguments: {} },
+      },
+      fakeAudit,
+      fakeSelftest,
+    );
+    assert.equal(res.result.isError, false);
+    const parsed = JSON.parse(res.result.content[0].text);
+    assert.equal(parsed.applicable, true);
+    assert.equal(parsed.verdict.status, "not-exploitable");
+    assert.deepEqual(res.result.structuredContent, parsed);
+  });
+
+  it("tools/call lanleak_selftest reports off-Linux honestly (not an error)", async () => {
+    const fakeSelftest = async () => ({
+      applicable: false,
+      reason: "fake reason (darwin)",
+    });
+    const res = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "lanleak_selftest", arguments: {} },
+      },
+      fakeAudit,
+      fakeSelftest,
+    );
+    assert.equal(res.result.isError, false);
+    const parsed = JSON.parse(res.result.content[0].text);
+    assert.equal(parsed.applicable, false);
+    assert.match(parsed.reason, /darwin/);
+  });
+
+  it("tools/call lanleak_selftest surfaces probe failures as tool errors", async () => {
+    const fakeSelftest = async () => {
+      throw new Error("spawn exploded");
+    };
+    const res = await handleMcpRequest(
+      {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "lanleak_selftest", arguments: {} },
+      },
+      fakeAudit,
+      fakeSelftest,
+    );
+    assert.equal(res.result.isError, true);
+    assert.match(res.result.content[0].text, /selftest failed/);
+    assert.match(res.result.content[0].text, /spawn exploded/);
+  });
+
   it("spawned server answers initialize/tools/list/tools/call over stdio", () => {
     const input =
       [
@@ -876,6 +940,12 @@ describe("MCP server", () => {
           method: "tools/call",
           params: { name: "lanleak_audit", arguments: {} },
         }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: "lanleak_selftest", arguments: {} },
+        }),
       ].join("\n") + "\n";
     const out = execFileSync(
       process.execPath,
@@ -883,17 +953,30 @@ describe("MCP server", () => {
       { encoding: "utf8", input, timeout: 60000 },
     );
     const lines = out.split("\n").filter((l) => l.trim());
-    assert.equal(lines.length, 3, "notification must stay silent");
+    assert.equal(lines.length, 4, "notification must stay silent");
     const responses = lines.map((l) => JSON.parse(l));
     assert.deepEqual(
       responses.map((r) => r.id),
-      [1, 2, 3],
+      [1, 2, 3, 4],
     );
     assert.equal(responses[0].result.serverInfo.name, "lanleak");
+    assert.equal(responses[1].result.tools.length, 2);
     assert.equal(responses[1].result.tools[0].name, "lanleak_audit");
+    assert.equal(responses[1].result.tools[1].name, "lanleak_selftest");
     const audit = JSON.parse(responses[2].result.content[0].text);
     assert.equal(typeof audit.counts.total, "number");
     assert.ok("firewall" in audit);
+    const selftest = JSON.parse(responses[3].result.content[0].text);
+    assert.equal(typeof selftest.applicable, "boolean");
+    if (selftest.applicable) {
+      assert.ok(
+        ["hijackable", "not-exploitable", "inconclusive"].includes(
+          selftest.verdict.status,
+        ),
+      );
+    } else {
+      assert.equal(typeof selftest.reason, "string");
+    }
   });
 });
 

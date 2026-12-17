@@ -24,7 +24,7 @@ node bin/lanleak.js --strict   # exit 1 if any LAN-visible service answers with 
 node bin/lanleak.js card       # counts-only SVG share card (safe to post)
 node bin/lanleak.js watch      # watch for new LAN-visible listeners (Ctrl+C to stop)
 node bin/lanleak.js selftest   # Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
-node bin/lanleak.js mcp          # MCP stdio server for agents (tool: lanleak_audit)
+node bin/lanleak.js mcp          # MCP stdio server for agents (tools: lanleak_audit, lanleak_selftest)
 ```
 
 Requires Node ≥ 20 (no build step, no dependencies).
@@ -40,7 +40,7 @@ Requires Node ≥ 20 (no build step, no dependencies).
 
 ## MCP (agents)
 
-`node bin/lanleak.js mcp` runs a zero-dependency stdio MCP server exposing one tool, `lanleak_audit`, which returns the same JSON shape as `--json`. Configure it in your MCP client, for example:
+`node bin/lanleak.js mcp` runs a zero-dependency stdio MCP server exposing two tools: `lanleak_audit` (same JSON shape as `--json`) and `lanleak_selftest` (the CVE-2026-143532 kernel verdict as structured JSON). Configure it in your MCP client, for example:
 
 ```json
 { "mcpServers": { "lanleak": { "command": "npx", "args": ["-y", "lanleak", "mcp"] } } }

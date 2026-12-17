@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import net from "node:net";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.10.0";
+export const VERSION = "0.11.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -774,7 +774,7 @@ Usage:
   node src/lanleak.js card       print a counts-only SVG share card
   node src/lanleak.js watch      watch for new LAN-visible listeners (Ctrl+C to stop)
   node src/lanleak.js selftest   Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
-  node src/lanleak.js mcp          MCP stdio server (tool: lanleak_audit)
+  node src/lanleak.js mcp          MCP stdio server (tools: lanleak_audit, lanleak_selftest)
   node src/lanleak.js --help     print this usage
   node src/lanleak.js --version
 
@@ -794,13 +794,23 @@ const LANLEAK_AUDIT_TOOL = {
   inputSchema: { type: "object", properties: {}, additionalProperties: false },
 };
 
+const LANLEAK_SELFTEST_TOOL = {
+  name: "lanleak_selftest",
+  description:
+    "Linux only: is CVE-2026-143532 (an unprivileged local process " +
+    "taking over a 0.0.0.0 port via a two-bind sequence) exploitable " +
+    "on this kernel? Probes only lanleak's own dummy listener on an " +
+    "ephemeral port. Off Linux, reports applicable:false.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+};
+
 function negotiateMcpVersion(requested) {
   return MCP_PROTOCOL_VERSIONS.includes(requested)
     ? requested
     : MCP_PROTOCOL_VERSIONS[0];
 }
 
-export async function handleMcpRequest(request, auditFn = audit) {
+export async function handleMcpRequest(request, auditFn = audit, selftestFn = runKernelSelftest) {
   if (!request || typeof request !== "object" || Array.isArray(request)) {
     return {
       jsonrpc: "2.0",
@@ -831,10 +841,33 @@ export async function handleMcpRequest(request, auditFn = audit) {
       case "ping":
         return isNotification ? null : respond({});
       case "tools/list":
-        return isNotification ? null : respond({ tools: [LANLEAK_AUDIT_TOOL] });
+        return isNotification ? null : respond({ tools: [LANLEAK_AUDIT_TOOL, LANLEAK_SELFTEST_TOOL] });
       case "tools/call": {
         if (isNotification) return null;
         const name = request.params?.name;
+        if (name === "lanleak_selftest") {
+          try {
+            const result = await selftestFn();
+            const text = JSON.stringify(result);
+            return respond({
+              content: [{ type: "text", text }],
+              structuredContent: result,
+              isError: false,
+            });
+          } catch (err) {
+            return respond({
+              content: [
+                {
+                  type: "text",
+                  text:
+                    "lanleak selftest failed: " +
+                    (err instanceof Error ? err.message : String(err)),
+                },
+              ],
+              isError: true,
+            });
+          }
+        }
         if (name !== "lanleak_audit") {
           return fail(-32602, "Unknown tool: " + String(name));
         }
@@ -876,7 +909,7 @@ export async function handleMcpRequest(request, auditFn = audit) {
   }
 }
 
-export async function handleMcpLine(line, auditFn = audit) {
+export async function handleMcpLine(line, auditFn = audit, selftestFn = runKernelSelftest) {
   let request;
   try {
     request = JSON.parse(line);
@@ -887,15 +920,15 @@ export async function handleMcpLine(line, auditFn = audit) {
       error: { code: -32700, message: "Parse error" },
     });
   }
-  const response = await handleMcpRequest(request, auditFn);
+  const response = await handleMcpRequest(request, auditFn, selftestFn);
   return response === null ? null : JSON.stringify(response);
 }
 
-export async function runMcpServer(auditFn = audit) {
+export async function runMcpServer(auditFn = audit, selftestFn = runKernelSelftest) {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of rl) {
     if (!line.trim()) continue;
-    const responseLine = await handleMcpLine(line, auditFn);
+    const responseLine = await handleMcpLine(line, auditFn, selftestFn);
     if (responseLine !== null) process.stdout.write(responseLine + "\n");
   }
 }
