@@ -37,6 +37,8 @@ import {
   applyIgnoreList,
   diffSnapshots,
   renderDiffText,
+  parseDockerPorts,
+  applyDockerEnrichment,
   parseFirewallState,
   firewallState,
   VERSION,
@@ -1173,6 +1175,89 @@ describe("snapshot diff", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("docker enrichment", () => {
+  function dockerFixture() {
+    return readFileSync(
+      join(repo, "tests", "fixtures", "docker-ps.txt"),
+      "utf8",
+    );
+  }
+
+  it("parseDockerPorts parses published TCP mappings, skips UDP/unpublished", () => {
+    const mappings = parseDockerPorts(dockerFixture());
+    // fake-ollama x2 (v4+v6), db-1, web x2, range-svc = 6; cache (no arrow)
+    // and dns (udp) contribute nothing.
+    assert.equal(mappings.length, 6);
+    const fake = mappings.find((m) => m.container === "fake-ollama");
+    assert.ok(fake);
+    assert.equal(fake.hostPort, 18099);
+    assert.equal(fake.containerPort, 11434);
+    const db = mappings.find((m) => m.container === "db-1");
+    assert.ok(db);
+    assert.equal(db.hostPort, 5433);
+    assert.equal(db.containerPort, 5432);
+    const range = mappings.find((m) => m.container === "range-svc");
+    assert.ok(range);
+    assert.equal(range.hostPort, 9000);
+    assert.equal(
+      mappings.some((m) => m.container === "dns"),
+      false,
+    );
+    assert.equal(
+      mappings.some((m) => m.container === "cache"),
+      false,
+    );
+  });
+
+  it("applyDockerEnrichment labels by host port; no mappings = untouched", () => {
+    const entry = (over) => ({
+      app: "x",
+      address: "*",
+      port: 1000,
+      pid: "1",
+      command: "x",
+      classification: "lan-visible",
+      probe: "skipped",
+      ...over,
+    });
+    const entries = [
+      entry({ app: "ollama", port: 18099 }),
+      entry({ app: "other", port: 3000 }),
+    ];
+    const enriched = applyDockerEnrichment(
+      entries,
+      parseDockerPorts(dockerFixture()),
+    );
+    assert.equal(enriched[0].container, "fake-ollama");
+    assert.equal(enriched[1].container, undefined);
+    const untouched = applyDockerEnrichment(entries, []);
+    assert.deepEqual(untouched, entries);
+  });
+
+  it("renderers surface the container only when present", () => {
+    const withContainer = [
+      {
+        app: "ollama",
+        address: "*",
+        port: 18099,
+        pid: "9",
+        command: "docker",
+        classification: "lan-visible",
+        probe: "ok",
+        container: "fake-ollama",
+      },
+    ];
+    const parsed = JSON.parse(renderJson(withContainer, VERSION));
+    assert.equal(parsed.listeners[0].container, "fake-ollama");
+    const plain = JSON.parse(renderJson(fixtureEntries(), VERSION));
+    assert.ok(
+      plain.listeners.every((l) => !("container" in l)),
+      "no container key when unenriched",
+    );
+    assert.match(renderText(withContainer), /container:fake-ollama/);
   });
 });
 

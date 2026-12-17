@@ -12,7 +12,7 @@ import net from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.14.0";
+export const VERSION = "0.15.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -411,7 +411,7 @@ export function renderText(entries, firewall = "unknown") {
   if (firewall !== "unknown") lines.push(`  firewall: ${firewall}`);
   for (const e of entries) {
     lines.push(
-      `  ${e.app}  ${e.address}:${e.port}  [${e.classification}]  probe: ${e.probe}  pid ${e.pid || "-"}`,
+      `  ${e.app}  ${e.address}:${e.port}  [${e.classification}]  probe: ${e.probe}  pid ${e.pid || "-"}${e.container ? " container:" + e.container : ""}`,
     );
   }
   const lan = entries.filter((e) => e.classification === "lan-visible");
@@ -436,6 +436,7 @@ export function renderJson(entries, version, firewall = "unknown") {
         port: e.port,
         pid: e.pid,
         command: e.command,
+        ...(e.container ? { container: e.container } : {}),
         classification: e.classification,
         probe: e.probe,
       })),
@@ -519,6 +520,7 @@ export function renderSarif(entries, version, firewall = "unknown") {
                 command: e.command,
                 classification: e.classification,
                 probe: e.probe,
+                ...(e.container ? { container: e.container } : {}),
               },
             };
           }),
@@ -660,7 +662,7 @@ export function parseIgnorePatterns(text) {
 export function applyIgnoreList(entries, patterns) {
   if (!patterns || patterns.length === 0) return entries;
   return entries.filter((e) => {
-    const haystacks = [e.app || "", e.command || ""].map((s) =>
+    const haystacks = [e.app || "", e.command || "", e.container || ""].map((s) =>
       s.toLowerCase(),
     );
     return !patterns.some((p) => {
@@ -732,6 +734,56 @@ export function renderDiffText(diff) {
 }
 
 
+export function parseDockerPorts(raw) {
+  const mappings = [];
+  for (const line of String(raw).split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    // Format is "name<sep>host:port->container/proto, ..." where the
+    // separator may be a tab, pipe, or spaces depending on --format.
+    const tokens = trimmed.replaceAll("|", " ").split(/\s+/).filter(Boolean);
+    if (tokens.length < 2) continue;
+    const name = tokens[0];
+    const portsField = tokens.slice(1).join("");
+    for (const part of portsField.split(",")) {
+      // Accepts "[::]:8080->80/tcp", "0.0.0.0:9000-9002->9000-9002/tcp", ...
+      const m = part.match(/^(?:.*?:)?(\d+)(?:-\d+)?->(\d+)(?:-\d+)?\/(tcp|udp)$/i);
+      if (!m) continue;
+      if (m[3].toLowerCase() !== "tcp") continue; // audit is TCP-only
+      mappings.push({
+        container: name,
+        hostPort: Number(m[1]),
+        containerPort: Number(m[2]),
+      });
+    }
+  }
+  return mappings;
+}
+
+export function applyDockerEnrichment(entries, mappings) {
+  if (!mappings || mappings.length === 0) return entries;
+  return entries.map((e) => {
+    const m = mappings.find((x) => x.hostPort === e.port);
+    if (!m) return e;
+    return { ...e, container: m.container };
+  });
+}
+
+function dockerPortMappings() {
+  try {
+    const out = execSync('docker ps --format "{{.Names}}|{{.Ports}}"', {
+      encoding: "utf8",
+      timeout: 3000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return parseDockerPorts(out);
+  } catch {
+    // Docker CLI or daemon absent: enrichment is best-effort, skip silently.
+    return [];
+  }
+}
+
+
 export async function audit(opts = {}) {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
@@ -750,7 +802,8 @@ export async function audit(opts = {}) {
       };
     }),
   );
-  const visible = applyIgnoreList(sortEntries(entries), opts.ignore || []);
+  const enriched = applyDockerEnrichment(sortEntries(entries), dockerPortMappings());
+  const visible = applyIgnoreList(enriched, opts.ignore || []);
   return { entries: visible, firewall: firewallState() };
 }
 
