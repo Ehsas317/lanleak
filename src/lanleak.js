@@ -12,7 +12,7 @@ import net from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.17.0";
+export const VERSION = "0.18.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -425,7 +425,7 @@ export function parseFirewallState(raw) {
   return "unknown";
 }
 
-export function renderText(entries, firewall = "unknown") {
+export function renderText(entries, firewall = "unknown", policy = null) {
   const lines = ["# lanleak — what your laptop is serving"];
   if (firewall !== "unknown") lines.push(`  firewall: ${firewall}`);
   for (const e of entries) {
@@ -450,14 +450,25 @@ export function renderText(entries, firewall = "unknown") {
     );
     lines.push(`    limitations: ${f.check.limitations}`);
   }
+  if (policy) {
+    lines.push(
+      `  policy: ${policy.violations.length} violation(s) of ${policy.lanVisibleCount} LAN-visible`,
+    );
+    for (const e of policy.violations) {
+      lines.push(
+        `    VIOLATION ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe}`,
+      );
+    }
+  }
   return lines.join("\n");
 }
 
-export function renderJson(entries, version, firewall = "unknown") {
+export function renderJson(entries, version, firewall = "unknown", policy = null) {
   return JSON.stringify(
     {
       version,
       firewall,
+      ...(policy ? { policy } : {}),
       listeners: entries.map((e) => ({
         app: e.app,
         address: e.address,
@@ -893,6 +904,19 @@ export function evaluateChecks(input) {
 }
 
 
+export function evaluatePolicy(entries, allowPatterns) {
+  const lanVisible = (entries || []).filter(
+    (e) => e.classification === "lan-visible",
+  );
+  const violations = applyIgnoreList(lanVisible, allowPatterns || []);
+  return {
+    violations,
+    allowedCount: lanVisible.length - violations.length,
+    lanVisibleCount: lanVisible.length,
+  };
+}
+
+
 export async function audit(opts = {}) {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
@@ -1062,6 +1086,7 @@ Usage:
   node src/lanleak.js snapshot [file]  save a JSON snapshot (stdout if no file)
   node src/lanleak.js diff <file>      compare current audit vs a saved snapshot
   node src/lanleak.js --prometheus     print Prometheus exposition metrics
+  node src/lanleak.js --policy <file>  exit 1 if LAN-visible listeners fall outside the allow policy
   node src/lanleak.js --help     print this usage
   node src/lanleak.js --version
 
@@ -1248,6 +1273,7 @@ export async function main(argv = process.argv.slice(2)) {
     "snapshot",
     "diff",
     "--prometheus",
+    "--policy",
   ]);
   const args = argv.slice();
   const help = args.includes("--help") || args.includes("-h");
@@ -1260,6 +1286,14 @@ export async function main(argv = process.argv.slice(2)) {
   const selftest = args.includes("selftest");
   const mcp = args.includes("mcp");
   const prometheus = args.includes("--prometheus");
+  const policyEq = args.find((a) => a.startsWith("--policy="));
+  const policyIdx = args.indexOf("--policy");
+  const policyPathFromArgs = policyEq
+    ? policyEq.slice("--policy=".length)
+    : policyIdx >= 0
+      ? args[policyIdx + 1]
+      : null;
+  let policyPatterns = null;
   const ignoreEq = args.find((a) => a.startsWith("--ignore="));
   const ignoreIdx = args.indexOf("--ignore");
   const ignorePathFromArgs = ignoreEq
@@ -1282,7 +1316,9 @@ export async function main(argv = process.argv.slice(2)) {
     (a) =>
       !known.has(a) &&
       a !== ignorePathFromArgs &&
+      a !== policyPathFromArgs &&
       !(ignoreEq && a === ignoreEq) &&
+      !(policyEq && a === policyEq) &&
       a !== snapshotPath &&
       a !== diffPath,
   );
@@ -1293,6 +1329,22 @@ export async function main(argv = process.argv.slice(2)) {
   if (version) {
     console.log(VERSION);
     return;
+  }
+  if (policyIdx >= 0 || policyEq) {
+    if (!policyPathFromArgs || policyPathFromArgs.startsWith("-")) {
+      console.error(USAGE);
+      process.exit(2);
+    }
+    try {
+      policyPatterns = parseIgnorePatterns(
+        readFileSync(policyPathFromArgs, "utf8"),
+      );
+    } catch (err) {
+      console.error(
+        `lanleak: cannot read policy file ${policyPathFromArgs}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      process.exit(1);
+    }
   }
   if (ignoreIdx >= 0 || ignoreEq) {
     if (!ignorePathFromArgs || ignorePathFromArgs.startsWith("-")) {
@@ -1408,6 +1460,7 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     const { entries, firewall } = await audit({ ignore: ignorePatterns });
+    const policy = policyPatterns ? evaluatePolicy(entries, policyPatterns) : null;
     if (watch) {
       const lanCount = entries.filter(
         (e) => e.classification === "lan-visible",
@@ -1443,9 +1496,10 @@ export async function main(argv = process.argv.slice(2)) {
     }
     if (sarif) console.log(renderSarif(entries, VERSION, firewall));
     else if (prometheus) console.log(renderPrometheus(entries, VERSION, firewall));
-    else if (json) console.log(renderJson(entries, VERSION, firewall));
-    else console.log(renderText(entries, firewall));
+    else if (json) console.log(renderJson(entries, VERSION, firewall, policy));
+    else console.log(renderText(entries, firewall, policy));
     if (strict && hasExposure(entries)) process.exitCode = 1;
+    if (policy && policy.violations.length > 0) process.exitCode = 1;
   } catch (err) {
     console.error(
       `lanleak: ${err instanceof Error ? err.message : String(err)}`,

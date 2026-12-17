@@ -10,7 +10,7 @@ import {
 import { tmpdir, networkInterfaces } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync, execSync, spawnSync } from "node:child_process";
 import http from "node:http";
 
 import {
@@ -24,6 +24,7 @@ import {
   renderPrometheus,
   probeHostFor,
   evaluateChecks,
+  evaluatePolicy,
   renderCard,
   probeService,
   dedupeListeners,
@@ -1490,6 +1491,100 @@ describe("service checks", () => {
           assert.equal(l.checks?.[0]?.id, "ollama-noauth");
           assert.equal(l.checks?.[0]?.result, "fail");
         }
+      }
+    },
+  );
+});
+
+describe("baseline policy", () => {
+  const entry = (over) => ({
+    app: "x",
+    address: "*",
+    port: 1000,
+    pid: "1",
+    command: "x",
+    classification: "lan-visible",
+    probe: "skipped",
+    ...over,
+  });
+
+  const mixed = [
+    entry({ app: "ollama", port: 11434, probe: "ok" }),
+    entry({ app: "jupyter", port: 8888, probe: "protected" }),
+    entry({
+      app: "localthing",
+      address: "127.0.0.1",
+      port: 3000,
+      classification: "loopback-only",
+      probe: "ok",
+    }),
+  ];
+
+  it("evaluatePolicy: empty allow-list violates every LAN-visible listener", () => {
+    const v = evaluatePolicy(mixed, []);
+    assert.equal(v.lanVisibleCount, 2);
+    assert.equal(v.allowedCount, 0);
+    assert.deepEqual(
+      v.violations.map((e) => e.app),
+      ["ollama", "jupyter"],
+    );
+  });
+
+  it("evaluatePolicy: allow patterns permit matches; loopback never violates", () => {
+    const byApp = evaluatePolicy(mixed, [{ name: "ollama", port: null }]);
+    assert.deepEqual(
+      byApp.violations.map((e) => e.app),
+      ["jupyter"],
+    );
+    assert.equal(byApp.allowedCount, 1);
+    const byPort = evaluatePolicy(mixed, [{ name: "", port: 8888 }]);
+    assert.deepEqual(
+      byPort.violations.map((e) => e.app),
+      ["ollama"],
+    );
+    const allowAll = evaluatePolicy(mixed, [
+      { name: "ollama", port: null },
+      { name: "jupyter", port: null },
+    ]);
+    assert.equal(allowAll.violations.length, 0);
+    assert.equal(allowAll.allowedCount, 2);
+  });
+
+  it("renderers surface the policy verdict only when a policy is given", () => {
+    const policy = evaluatePolicy(mixed, [{ name: "ollama", port: null }]);
+    const text = renderText(mixed, "unknown", policy);
+    assert.match(text, /policy: 1 violation\(s\) of 2 LAN-visible/);
+    assert.match(text, /VIOLATION jupyter/);
+    assert.ok(!renderText(mixed, "unknown").includes("policy:"));
+    const parsed = JSON.parse(renderJson(mixed, VERSION, "unknown", policy));
+    assert.equal(parsed.policy.violations.length, 1);
+    assert.equal(parsed.policy.violations[0].app, "jupyter");
+    const plain = JSON.parse(renderJson(mixed, VERSION, "unknown"));
+    assert.ok(!("policy" in plain));
+  });
+
+  itIfCollector(
+    "CLI --policy exits 1 when violations exist, 0 when satisfied",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "lanleak-policy-"));
+      const policyFile = join(dir, "policy.txt");
+      try {
+        writeFileSync(policyFile, "# allow nothing\n");
+        const bin = join(repo, "src", "lanleak.js");
+        const denied = spawnSync(
+          process.execPath,
+          [bin, "--json", "--policy", policyFile],
+          { encoding: "utf8", timeout: 30000 },
+        );
+        const parsed = JSON.parse(denied.stdout);
+        assert.ok(parsed.policy, "policy verdict present in JSON");
+        assert.equal(parsed.policy.violations.length, parsed.counts.lanVisible);
+        assert.equal(denied.status, parsed.counts.lanVisible > 0 ? 1 : 0);
+        for (const v of parsed.policy.violations) {
+          assert.equal(v.classification, "lan-visible");
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
     },
   );

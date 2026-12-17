@@ -87,6 +87,9 @@ lanleak --sarif
 # Export Prometheus metrics
 lanleak --prometheus
 
+# Exit 1 if LAN-visible listeners fall outside the allow policy
+lanleak --policy policy.txt
+
 # Run the Linux kernel self-test
 lanleak selftest
 
@@ -759,6 +762,7 @@ lanleak is intentionally narrow. Understanding what it does not establish is as 
 - **Linux self-test only:** The kernel self-test is not applicable on macOS or Windows.
 - **Agent hook attribution:** The hook compares successive snapshots. It cannot prove which command created a new listener.
 - **Ignore-list scope:** Ignore patterns filter CLI reports, not MCP or hook results.
+- **Baseline policy gate:** `--policy <file>` (same pattern grammar as `--ignore`, interpreted as _allow_ rules) — any LAN-visible listener not matching an allow pattern is a violation and exits 1 in text/JSON output. An empty policy tolerates no LAN exposure.
 - **No telemetry:** No accounts, analytics, telemetry, or uploads.
 
 The tool makes no network requests beyond its own loopback probes and the Linux self-test's own dummy listener.
