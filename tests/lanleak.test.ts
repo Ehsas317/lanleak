@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -20,6 +21,9 @@ import {
   sortEntries,
   hasExposure,
   diffNewExposures,
+  parseHookInput,
+  isShellToolName,
+  hookDecision,
   VERSION,
 } from "../src/lanleak.ts";
 
@@ -516,6 +520,103 @@ describe("parseWindowsListeners + parseListeners dispatch (Windows)", () => {
       "------------ --------- -------------\n" +
       "127.0.0.1 99999 1\n";
     assert.equal(parseWindowsListeners(raw).length, 0);
+  });
+});
+
+describe("agent hook helpers", () => {
+  const entry = (over: Record<string, unknown>) =>
+    ({
+      app: "ollama",
+      address: "*",
+      port: 11434,
+      pid: "1",
+      command: "ollama",
+      classification: "lan-visible",
+      probe: "ok",
+      ...over,
+    }) as never;
+
+  it("parseHookInput extracts tool_name and tolerates junk", () => {
+    assert.deepEqual(parseHookInput('{"tool_name":"Bash"}'), {
+      toolName: "Bash",
+    });
+    assert.deepEqual(parseHookInput("{}"), { toolName: "" });
+    assert.equal(parseHookInput(""), null);
+    assert.equal(parseHookInput("not json"), null);
+  });
+
+  it("isShellToolName gates shell-like tools; unknown audits", () => {
+    assert.equal(isShellToolName("Bash"), true);
+    assert.equal(isShellToolName("bash"), true);
+    assert.equal(isShellToolName(""), true);
+    assert.equal(isShellToolName("terminal_run"), true);
+    assert.equal(isShellToolName("Read"), false);
+    assert.equal(isShellToolName("Write"), false);
+    assert.equal(isShellToolName("web_search"), false);
+  });
+
+  it("hookDecision blocks only on NEW LAN-visible listeners", () => {
+    const base = entry({});
+    assert.equal(hookDecision([], []).blocked, false);
+    assert.equal(hookDecision([base], [base]).blocked, false);
+    assert.equal(
+      hookDecision(
+        [],
+        [
+          entry({
+            app: "x",
+            port: 3000,
+            address: "127.0.0.1",
+            classification: "loopback-only",
+          }),
+        ],
+      ).blocked,
+      false,
+    );
+    const decision = hookDecision([], [base]);
+    assert.equal(decision.blocked, true);
+    assert.equal(decision.fresh.length, 1);
+    assert.match(decision.reason ?? "", /ollama/);
+    assert.match(decision.reason ?? "", /127\.0\.0\.1/);
+  });
+});
+
+describe("agent hook script (spawn)", () => {
+  const hookPath = join(repo, "hooks", "lanleak-posttooluse.js");
+
+  function runHook(state: string, input: string) {
+    return execFileSync(process.execPath, [hookPath], {
+      encoding: "utf8",
+      input,
+      timeout: 30000,
+      env: { ...process.env, LANLEAK_HOOK_STATE: state },
+    });
+  }
+
+  it("sets a baseline silently on first run, stays quiet with no diff", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lanleak-hook-"));
+    const state = join(dir, "baseline.json");
+    try {
+      const first = runHook(state, '{"tool_name":"Bash"}');
+      assert.equal(first.trim(), "");
+      assert.ok(existsSync(state), "baseline written on first run");
+      const second = runHook(state, '{"tool_name":"Bash"}');
+      assert.equal(second.trim(), "", "no diff against own baseline");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores non-shell tools without touching state", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lanleak-hook-"));
+    const state = join(dir, "baseline.json");
+    try {
+      const out = runHook(state, '{"tool_name":"Read"}');
+      assert.equal(out.trim(), "");
+      assert.equal(existsSync(state), false, "no baseline for non-shell tools");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

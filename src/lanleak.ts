@@ -26,7 +26,7 @@ type Entry = {
   probe: "ok" | "protected" | "refused" | "timeout" | "skipped" | "error";
 };
 
-export const VERSION = "0.5.0";
+export const VERSION = "0.6.0";
 
 const APP_PORTS: Record<number, { app: string; probe?: string }> = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -317,6 +317,52 @@ export function diffNewExposures(prev: Entry[], next: Entry[]): Entry[] {
     (e) =>
       e.classification === "lan-visible" && !seen.has(`${e.app}:${e.port}`),
   );
+}
+
+export function parseHookInput(raw: string): { toolName: string } | null {
+  try {
+    const parsed = JSON.parse(raw) as { tool_name?: unknown } | null;
+    if (parsed && typeof parsed === "object") {
+      return {
+        toolName: typeof parsed.tool_name === "string" ? parsed.tool_name : "",
+      };
+    }
+  } catch {
+    // Not JSON — callers treat null as "unknown tool, audit anyway".
+  }
+  return null;
+}
+
+export function isShellToolName(toolName: string): boolean {
+  const t = (toolName || "").toLowerCase();
+  // Empty/unknown tool names audit by default: warning late beats never.
+  return (
+    t === "" ||
+    t.includes("bash") ||
+    t.includes("shell") ||
+    t.includes("terminal") ||
+    t.includes("exec")
+  );
+}
+
+export function hookDecision(
+  prev: Entry[],
+  current: Entry[],
+): { blocked: boolean; reason?: string; fresh: Entry[] } {
+  const fresh = diffNewExposures(prev, current);
+  if (fresh.length === 0) return { blocked: false, fresh };
+  const lines = fresh.map(
+    (e) =>
+      `${e.app} ${e.address}:${e.port} (probe: ${e.probe}) — fix: ${fixFor(e.app, e.address)}`,
+  );
+  return {
+    blocked: true,
+    fresh,
+    reason:
+      `lanleak: this tool call opened ${fresh.length} new LAN-visible ` +
+      `listener(s): ${lines.join("; ")}. ` +
+      `Bind to 127.0.0.1 instead of a LAN address, or add authentication.`,
+  };
 }
 
 export function renderText(entries: Entry[]): string {

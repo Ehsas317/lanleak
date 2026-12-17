@@ -1,6 +1,6 @@
 {
   "name": "lanleak",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "What is your laptop serving to the café Wi-Fi? One command lists every listening port, what serves it, and whether it needs no password.",
   "type": "module",
   "bin": {

@@ -36,10 +36,32 @@ Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no depen
 5. **Fix** — one line per LAN-visible finding (e.g. `OLLAMA_HOST=127.0.0.1`, drop `--host`, bind Docker ports to `127.0.0.1`).
 6. **Card** — `card` renders a counts-only SVG (listeners / LAN-visible / no-auth). No ports, addresses, PIDs, or app names ever appear in the card, so it is safe to share.
 
+## Agent hook (Claude Code / OpenCode)
+
+`hooks/lanleak-posttooluse.js` is a PostToolUse script: after a shell tool call it re-audits listening ports and, if that call opened a new LAN-visible listener, returns a block decision telling the agent to bind loopback or add authentication. It keeps a baseline snapshot between runs (`~/.cache/lanleak/hook-baseline.json`, override with `LANLEAK_HOOK_STATE`), always exits 0, and never breaks the agent workflow.
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /path/to/lanleak/hooks/lanleak-posttooluse.js"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
 ## What it does NOT do (honest limits)
 
 - No kernel self-test (the CVE-2026-143532 check is Linux-only and not in this version).
-- No agent hook yet — `watch` covers terminal use; hook integration is a later step.
+- The agent hook compares against its own last baseline, so it warns about _new_ LAN-visible listeners after shell calls; it cannot attribute a port to a specific command with certainty, and the first run only sets the baseline.
 - Windows parsing (`Get-NetTCPConnection`) is fixture-tested but has not been live-verified on a Windows machine yet.
 - Probes are best-effort: timing/connection failures are reported as `refused`/`timeout`/`error`, not as "safe".
 - It never scans other hosts or the internet, never bypasses authentication, and makes no network requests except to your own loopback.
