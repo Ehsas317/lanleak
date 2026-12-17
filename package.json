@@ -6,6 +6,13 @@
   "bin": {
     "lanleak": "bin/lanleak.js"
   },
+  "files": [
+    "bin",
+    "src",
+    "hooks",
+    "README.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=22.18"
   },
