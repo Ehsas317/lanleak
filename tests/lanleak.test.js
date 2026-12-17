@@ -35,6 +35,8 @@ import {
   handleMcpLine,
   parseIgnorePatterns,
   applyIgnoreList,
+  diffSnapshots,
+  renderDiffText,
   parseFirewallState,
   firewallState,
   VERSION,
@@ -1056,6 +1058,118 @@ describe("ignore list", () => {
       );
       assert.ok(!out.includes("rapportd"), "rapportd filtered out");
       assert.match(out, /listeners \|/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("snapshot diff", () => {
+  const entry = (over) => ({
+    app: "x",
+    address: "*",
+    port: 1000,
+    pid: "1",
+    command: "x",
+    classification: "lan-visible",
+    probe: "skipped",
+    ...over,
+  });
+
+  it("diffSnapshots reports added/removed/changed LAN-visible keys only", () => {
+    const before = [
+      entry({ app: "ollama", port: 11434, probe: "ok" }),
+      entry({ app: "staleapp", port: 9999 }),
+      entry({
+        app: "localthing",
+        port: 3000,
+        classification: "loopback-only",
+        address: "127.0.0.1",
+      }),
+    ];
+    const after = [
+      entry({ app: "ollama", port: 11434, probe: "protected" }),
+      entry({ app: "newapp", port: 8080 }),
+      entry({
+        app: "localthing",
+        port: 3000,
+        classification: "loopback-only",
+        address: "127.0.0.1",
+        probe: "ok",
+      }),
+    ];
+    const diff = diffSnapshots(before, after);
+    assert.deepEqual(
+      diff.added.map((e) => e.app),
+      ["newapp"],
+    );
+    assert.deepEqual(
+      diff.removed.map((e) => e.app),
+      ["staleapp"],
+    );
+    assert.equal(diff.changed.length, 1);
+    assert.equal(diff.changed[0].key, "ollama:11434");
+    assert.equal(diff.changed[0].before.probe, "ok");
+    assert.equal(diff.changed[0].after.probe, "protected");
+  });
+
+  it("renderDiffText always prints all three sections", () => {
+    const text = renderDiffText({ added: [], removed: [], changed: [] });
+    assert.match(text, /ADDED \(0\)/);
+    assert.match(text, /REMOVED \(0\)/);
+    assert.match(text, /CHANGED \(0\)/);
+    assert.match(text, /\+0 added/);
+  });
+
+  it("CLI snapshot writes a reusable JSON snapshot file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lanleak-snap-"));
+    const snap = join(dir, "snap.json");
+    try {
+      const out = execFileSync(
+        process.execPath,
+        [join(repo, "src", "lanleak.js"), "snapshot", snap],
+        { encoding: "utf8", timeout: 30000 },
+      );
+      assert.match(out, /snapshot: saved/);
+      const parsed = JSON.parse(readFileSync(snap, "utf8"));
+      assert.ok(Array.isArray(parsed.listeners));
+      assert.equal(typeof parsed.counts.total, "number");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("CLI diff reports removals against a saved snapshot", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lanleak-snap-"));
+    const snap = join(dir, "snap.json");
+    try {
+      writeFileSync(
+        snap,
+        JSON.stringify({
+          version: VERSION,
+          firewall: "on",
+          listeners: [
+            {
+              app: "staleapp",
+              address: "*",
+              port: 9999,
+              pid: "7",
+              command: "staleapp",
+              classification: "lan-visible",
+              probe: "skipped",
+            },
+          ],
+          counts: { total: 1, lanVisible: 1, noAuth: 0 },
+        }),
+      );
+      const out = execFileSync(
+        process.execPath,
+        [join(repo, "src", "lanleak.js"), "diff", snap],
+        { encoding: "utf8", timeout: 30000 },
+      );
+      assert.match(out, /ADDED/);
+      assert.match(out, /REMOVED/);
+      assert.match(out, /staleapp/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

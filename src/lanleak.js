@@ -9,10 +9,10 @@
 import { execSync, spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import net from "node:net";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.13.0";
+export const VERSION = "0.14.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -673,6 +673,65 @@ export function applyIgnoreList(entries, patterns) {
   });
 }
 
+export function diffSnapshots(before, after) {
+  const keyOf = (e) => `${e.app}:${e.port}`;
+  const lanOnly = (list) =>
+    (list || []).filter((e) => e && e.classification === "lan-visible");
+  const beforeMap = new Map(lanOnly(before).map((e) => [keyOf(e), e]));
+  const afterMap = new Map(lanOnly(after).map((e) => [keyOf(e), e]));
+  const added = [];
+  const removed = [];
+  const changed = [];
+  for (const [key, e] of afterMap) {
+    const b = beforeMap.get(key);
+    if (!b) added.push(e);
+    else if (b.probe !== e.probe || b.classification !== e.classification) {
+      changed.push({ key, before: b, after: e });
+    }
+  }
+  for (const [key, e] of beforeMap) {
+    if (!afterMap.has(key)) removed.push(e);
+  }
+  return { added, removed, changed };
+}
+
+export function renderDiffText(diff) {
+  const lines = ["# lanleak diff — vs snapshot"];
+  lines.push(`  ADDED (${diff.added.length}):`);
+  if (diff.added.length === 0) lines.push("    (none)");
+  for (const e of diff.added) {
+    lines.push(
+      `    + ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} pid ${e.pid || "-"} — fix: ${fixFor(e.app, e.address)}`,
+    );
+  }
+  lines.push(`  REMOVED (${diff.removed.length}):`);
+  if (diff.removed.length === 0) lines.push("    (none)");
+  for (const e of diff.removed) {
+    lines.push(
+      `    - ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} pid ${e.pid || "-"}`,
+    );
+  }
+  lines.push(`  CHANGED (${diff.changed.length}):`);
+  if (diff.changed.length === 0) lines.push("    (none)");
+  for (const c of diff.changed) {
+    const parts = [];
+    if (c.before.probe !== c.after.probe) {
+      parts.push(`probe ${c.before.probe} -> ${c.after.probe}`);
+    }
+    if (c.before.classification !== c.after.classification) {
+      parts.push(`[${c.before.classification} -> ${c.after.classification}]`);
+    }
+    lines.push(
+      `    ~ ${c.after.app} ${c.after.address}:${c.after.port} ${parts.join(" ")}`,
+    );
+  }
+  lines.push(
+    `  +${diff.added.length} added | -${diff.removed.length} removed | ~${diff.changed.length} changed`,
+  );
+  return lines.join("\n");
+}
+
+
 export async function audit(opts = {}) {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
@@ -832,6 +891,8 @@ Usage:
   node src/lanleak.js selftest   Linux: is CVE-2026-143532 exploitable here? (own-socket probe)
   node src/lanleak.js mcp          MCP stdio server (tools: lanleak_audit, lanleak_selftest)
   node src/lanleak.js --ignore <file>  hide listeners matching ignore-file patterns
+  node src/lanleak.js snapshot [file]  save a JSON snapshot (stdout if no file)
+  node src/lanleak.js diff <file>      compare current audit vs a saved snapshot
   node src/lanleak.js --help     print this usage
   node src/lanleak.js --version
 
@@ -1015,6 +1076,8 @@ export async function main(argv = process.argv.slice(2)) {
     "selftest",
     "mcp",
     "--ignore",
+    "snapshot",
+    "diff",
   ]);
   const args = argv.slice();
   const help = args.includes("--help") || args.includes("-h");
@@ -1034,11 +1097,21 @@ export async function main(argv = process.argv.slice(2)) {
       ? args[ignoreIdx + 1]
       : null;
   let ignorePatterns = [];
+  const afterToken = (flag) => {
+    const i = args.indexOf(flag);
+    if (i < 0) return null;
+    const v = args[i + 1];
+    return v && !v.startsWith("-") ? v : null;
+  };
+  const snapshotPath = args.includes("snapshot") ? afterToken("snapshot") : null;
+  const diffPath = args.includes("diff") ? afterToken("diff") : null;
   const unknown = args.filter(
     (a) =>
       !known.has(a) &&
       a !== ignorePathFromArgs &&
-      !(ignoreEq && a === ignoreEq),
+      !(ignoreEq && a === ignoreEq) &&
+      a !== snapshotPath &&
+      a !== diffPath,
   );
   if (help) {
     console.log(USAGE);
@@ -1086,6 +1159,78 @@ export async function main(argv = process.argv.slice(2)) {
     }
     if (mcp) {
       await runMcpServer();
+      return;
+    }
+    if (args.includes("snapshot")) {
+      const { entries: snapEntries, firewall: snapFirewall } =
+        await audit({ ignore: ignorePatterns });
+      const snapText = renderJson(snapEntries, VERSION, snapFirewall);
+      if (snapshotPath) {
+        try {
+          writeFileSync(snapshotPath, snapText + "\n");
+        } catch (err) {
+          console.error(
+            `lanleak: cannot write snapshot ${snapshotPath}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          process.exit(1);
+        }
+        console.log(
+          `lanleak snapshot: saved ${snapEntries.length} listeners to ${snapshotPath}`,
+        );
+      } else {
+        console.log(snapText);
+      }
+      return;
+    }
+    if (args.includes("diff")) {
+      if (!diffPath) {
+        console.error(USAGE);
+        process.exit(2);
+      }
+      let before;
+      try {
+        before = JSON.parse(readFileSync(diffPath, "utf8"));
+      } catch (err) {
+        console.error(
+          `lanleak: cannot read snapshot ${diffPath}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        process.exit(1);
+      }
+      if (!before || !Array.isArray(before.listeners)) {
+        console.error(
+          `lanleak: ${diffPath} is not a lanleak snapshot (expected --json output with a listeners array)`,
+        );
+        process.exit(1);
+      }
+      const { entries: curEntries, firewall: curFirewall } = await audit({
+        ignore: ignorePatterns,
+      });
+      const diff = diffSnapshots(before.listeners, curEntries);
+      if (json) {
+        console.log(
+          JSON.stringify(
+            {
+              version: VERSION,
+              firewall: curFirewall,
+              added: diff.added,
+              removed: diff.removed,
+              changed: diff.changed,
+              counts: {
+                added: diff.added.length,
+                removed: diff.removed.length,
+                changed: diff.changed.length,
+              },
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        console.log(renderDiffText(diff));
+      }
+      if (strict && diff.added.some((e) => e.probe === "ok")) {
+        process.exitCode = 1;
+      }
       return;
     }
     const { entries, firewall } = await audit({ ignore: ignorePatterns });
