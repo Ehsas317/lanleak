@@ -1,0 +1,503 @@
+#!/usr/bin/env node
+// lanleak — what your laptop is serving to the café Wi-Fi?
+// Parses every listening TCP port on your machine, maps it to the app that made it,
+// tells you whether it is localhost-only or visible on your LAN, probes known
+// services on loopback for missing authentication, and prints a one-line fix.
+//
+// Everything is local. Nothing scans other hosts. Nothing uploads.
+
+import { execSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+
+type Listener = {
+  command: string;
+  pid: string;
+  address: string;
+  port: number;
+};
+
+type Entry = {
+  app: string;
+  address: string;
+  port: number;
+  pid: string;
+  command: string;
+  classification: "loopback-only" | "lan-visible" | "unknown";
+  probe: "ok" | "protected" | "refused" | "timeout" | "skipped" | "error";
+};
+
+export const VERSION = "0.3.0";
+
+const APP_PORTS: Record<number, { app: string; probe?: string }> = {
+  11434: { app: "ollama", probe: "/api/tags" },
+  1234: { app: "lm studio", probe: "/v1/models" },
+  8188: { app: "comfyui", probe: "/system_stats" },
+  8888: { app: "jupyter", probe: "/api/status" },
+  2375: { app: "docker", probe: "/version" },
+  6379: { app: "redis" },
+  5432: { app: "postgres" },
+  3306: { app: "mysql" },
+};
+
+function appFor(
+  command: string,
+  port: number,
+): { app: string; probe?: string } {
+  const known = APP_PORTS[port];
+  if (known) return known;
+  const cmd = (command || "").toLowerCase();
+  // Order matters: "ollama" contains "llama", so ollama is checked first.
+  if (cmd.includes("ollama")) return { app: "ollama", probe: "/api/tags" };
+  if (cmd.includes("lm studio") || cmd.includes("lmstudio"))
+    return { app: "lm studio", probe: "/v1/models" };
+  if (cmd.includes("comfyui"))
+    return { app: "comfyui", probe: "/system_stats" };
+  if (cmd.includes("jupyter")) return { app: "jupyter", probe: "/api/status" };
+  if (cmd.includes("docker")) return { app: "docker", probe: "/version" };
+  if (cmd.includes("llama")) return { app: "llama.cpp", probe: "/health" };
+  if (
+    cmd.includes("open-webui") ||
+    cmd.includes("openwebui") ||
+    cmd.includes("open webui")
+  )
+    return { app: "open webui", probe: "/" };
+  if (cmd.includes("mcp")) return { app: "mcp" };
+  if (cmd.includes("vite")) return { app: "vite" };
+  if (cmd.includes("next")) return { app: "next" };
+  return { app: command || "unknown" };
+}
+
+function stripBrackets(address: string): string {
+  address = address.trim();
+  if (address.length >= 2 && address.startsWith("[") && address.endsWith("]")) {
+    return address.slice(1, -1);
+  }
+  return address;
+}
+
+function cleanAddress(address: string): string {
+  address = stripBrackets(address);
+  address = address.toLowerCase();
+  // IPv4-mapped IPv6 loopback: ::ffff:127.0.0.1
+  const mapped = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+  if (mapped) address = mapped[1];
+  return address;
+}
+
+export function parseListeners(raw: string): Listener[] {
+  const listeners: Listener[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("COMMAND") || trimmed.startsWith("State")) continue;
+    const parts = trimmed.split(/\s+/);
+    // macOS lsof: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME(TCP) (LISTEN)
+    // Linux ss -Htlnpe: State Recv-Q Send-Q Local Peer [users:(("name",pid=N,fd=M))]
+    let address = "";
+    let command = parts[0];
+    let pid = "";
+    if (trimmed.includes("(LISTEN)")) {
+      // lsof output — NAME is in the last meaningful token before "(LISTEN)"
+      if (command) command = command.toLowerCase();
+      const commandParts = parts.filter((p) => p !== "(LISTEN)");
+      const nameToken = commandParts[commandParts.length - 1];
+      if (!nameToken) continue;
+      pid = parts[1] || "";
+      const m = nameToken.match(/^(.*):(\d+)$/);
+      if (!m) continue;
+      address = m[1];
+      const port = parseInt(m[2], 10);
+      if (isNaN(port) || port < 1 || port > 65535) continue;
+      listeners.push({ command, pid, address: cleanAddress(address), port });
+      continue;
+    }
+    // ss-style: Local Address:Port is the 4th field. The last field is the Peer
+    // (usually 0.0.0.0:*) — parsing that would lose every Linux listener.
+    const local = parts[3];
+    if (!local) continue;
+    const m = local.match(/^(.*):(\d+)$/);
+    if (!m) continue;
+    const port = parseInt(m[2], 10);
+    if (isNaN(port) || port < 1 || port > 65535) continue;
+    const users = trimmed.match(/users:\(\("([^"]+)",pid=(\d+)/);
+    command = users ? users[1].toLowerCase() : "ss";
+    pid = users ? users[2] : "";
+    address = m[1];
+    listeners.push({ command, pid, address: cleanAddress(address), port });
+  }
+  return listeners;
+}
+
+export function classify(
+  address: string,
+  port: number,
+): "loopback-only" | "lan-visible" | "unknown" {
+  if (!address || !Number.isInteger(port) || port < 1 || port > 65535)
+    return "unknown";
+  const a = cleanAddress(address);
+  if (
+    a === "localhost" ||
+    a === "::1" ||
+    a === "127.0.0.1" ||
+    a.startsWith("127.")
+  )
+    return "loopback-only";
+  if (a === "*" || a === "0.0.0.0" || a === "::") return "lan-visible";
+  // anything else (specific LAN IP, :: etc.) — if we can't verify loopback it is effectively reachable
+  if (a === "") return "unknown";
+  return "lan-visible";
+}
+
+export function fingerprint(
+  command: string,
+  port: number,
+): { app: string; probe?: string } {
+  return appFor(command, port);
+}
+
+function fixFor(app: string, address: string): string {
+  const lower = (app || "").toLowerCase();
+  if (lower.includes("ollama"))
+    return "OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)";
+  if (lower.includes("docker"))
+    return "bind Docker ports with -p 127.0.0.1:<hostport>:<contport> instead of -p <port>:<port>";
+  if (lower.includes("jupyter"))
+    return "jupyter lab --ip=127.0.0.1 --no-browser";
+  if (lower.includes("comfyui"))
+    return "drop --listen (ComfyUI binds 127.0.0.1 by default)";
+  if (lower.includes("lm studio"))
+    return "set LM Studio's server host to 127.0.0.1 (Preferences → Server)";
+  if (lower.includes("open webui"))
+    return "docker run -p 127.0.0.1:3000:8080 ... (bind the published port to loopback)";
+  if (lower.includes("mcp"))
+    return "run the MCP server bound to 127.0.0.1 — never 0.0.0.0 without auth";
+  if (lower.includes("llama"))
+    return "start llama-server with --host 127.0.0.1";
+  if (
+    lower.includes("postgres") ||
+    lower.includes("mysql") ||
+    lower.includes("redis")
+  )
+    return "bind to loopback, e.g. docker -p 127.0.0.1:<port>:<port> (databases must never be LAN-visible without auth)";
+  if (
+    lower.includes("node") ||
+    lower.includes("vite") ||
+    lower.includes("next")
+  )
+    return "drop --host 0.0.0.0 or run with --host 127.0.0.1";
+  return `bind to 127.0.0.1 instead of <${address}>`;
+}
+
+function statusToProbe(status: number): Entry["probe"] {
+  if (status >= 200 && status < 300) return "ok";
+  // A redirect (usually to a login page) or an auth demand means the service
+  // did not serve data without credentials — that is "protected", not "ok".
+  if (status >= 300 && status < 400) return "protected";
+  if (status === 401 || status === 403) return "protected";
+  return "error";
+}
+
+async function probeOnce(
+  scheme: string,
+  port: number,
+  path: string,
+): Promise<Entry["probe"]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
+  try {
+    const res = await fetch(`${scheme}://127.0.0.1:${port}${path}`, {
+      method: "GET",
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+      // Never follow redirects: following a 302 to a login page would read
+      // as "answered with no auth" — the exact false positive we must avoid.
+      redirect: "manual",
+    });
+    const state = statusToProbe(res.status);
+    // Headers answered the question; don't download bodies, free the socket.
+    res.body?.cancel().catch(() => {});
+    return state;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function probeService(
+  port: number,
+  path: string,
+): Promise<Entry["probe"]> {
+  try {
+    return await probeOnce("http", port, path);
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") return "timeout";
+    // A TLS-only service resets/closes an HTTP probe connection. Retry once
+    // over HTTPS before reporting the port as refused.
+    try {
+      return await probeOnce("https", port, path);
+    } catch (err2) {
+      if (err2 instanceof Error && err2.name === "AbortError") return "timeout";
+      return "refused";
+    }
+  }
+}
+
+export function dedupeListeners(listeners: Listener[]): Listener[] {
+  const seen = new Set<string>();
+  const out: Listener[] = [];
+  for (const l of listeners) {
+    // IPv4 + IPv6 wildcard sockets for the same process/port are one exposure.
+    const key = `${l.command}|${l.pid}|${l.port}|${classify(l.address, l.port)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(l);
+  }
+  return out;
+}
+
+export function sortEntries(entries: Entry[]): Entry[] {
+  const rank = (c: Entry["classification"]) =>
+    c === "lan-visible" ? 0 : c === "loopback-only" ? 1 : 2;
+  return [...entries].sort(
+    (a, b) =>
+      rank(a.classification) - rank(b.classification) ||
+      a.port - b.port ||
+      a.app.localeCompare(b.app),
+  );
+}
+
+export function hasExposure(entries: Entry[]): boolean {
+  return entries.some(
+    (e) => e.classification === "lan-visible" && e.probe === "ok",
+  );
+}
+
+export function exposureKeys(entries: Entry[]): Set<string> {
+  return new Set(
+    entries
+      .filter((e) => e.classification === "lan-visible")
+      .map((e) => `${e.app}:${e.port}`),
+  );
+}
+
+export function diffNewExposures(prev: Entry[], next: Entry[]): Entry[] {
+  const seen = exposureKeys(prev);
+  return next.filter(
+    (e) =>
+      e.classification === "lan-visible" && !seen.has(`${e.app}:${e.port}`),
+  );
+}
+
+export function renderText(entries: Entry[]): string {
+  const lines: string[] = ["# lanleak — what your laptop is serving"];
+  for (const e of entries) {
+    lines.push(
+      `  ${e.app}  ${e.address}:${e.port}  [${e.classification}]  probe: ${e.probe}  pid ${e.pid || "-"}`,
+    );
+  }
+  const lan = entries.filter((e) => e.classification === "lan-visible");
+  const lanNoAuth = lan.filter((e) => e.probe === "ok").length;
+  lines.push(
+    `  ${entries.length} listeners | ${lan.length} LAN-visible | ${lanNoAuth} LAN-visible with no auth`,
+  );
+  for (const e of lan) {
+    lines.push(`  fix: ${fixFor(e.app, e.address)}`);
+  }
+  return lines.join("\n");
+}
+
+export function renderJson(entries: Entry[], version: string): string {
+  return JSON.stringify(
+    {
+      version,
+      listeners: entries.map((e) => ({
+        app: e.app,
+        address: e.address,
+        port: e.port,
+        pid: e.pid,
+        command: e.command,
+        classification: e.classification,
+        probe: e.probe,
+      })),
+      counts: {
+        total: entries.length,
+        lanVisible: entries.filter((e) => e.classification === "lan-visible")
+          .length,
+        noAuth: entries.filter(
+          (e) => e.classification === "lan-visible" && e.probe === "ok",
+        ).length,
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function renderCard(entries: Entry[], version: string): string {
+  // Counts only, by construction: no addresses, ports, PIDs, or app names
+  // are ever interpolated into the card, so it is safe to share publicly.
+  const total = entries.length;
+  const lanVisible = entries.filter(
+    (e) => e.classification === "lan-visible",
+  ).length;
+  const noAuth = entries.filter(
+    (e) => e.classification === "lan-visible" && e.probe === "ok",
+  ).length;
+  const stat = (x: number, value: number, color: string, label: string) =>
+    `<text x="${x}" y="212" font-family="monospace" font-size="76" font-weight="bold" fill="${color}">${value}</text>` +
+    `<text x="${x}" y="250" font-family="monospace" font-size="18" fill="#94a3b8">${label}</text>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="880" height="360" viewBox="0 0 880 360" role="img" aria-label="lanleak audit counts">
+  <rect width="880" height="360" rx="24" fill="#0b1220"/>
+  <text x="48" y="76" font-family="monospace" font-size="46" fill="#e5e7eb">lanleak</text>
+  <text x="48" y="112" font-family="monospace" font-size="20" fill="#94a3b8">what your laptop is serving to the café Wi-Fi</text>
+  ${stat(48, total, "#e5e7eb", "LISTENERS")}
+  ${stat(320, lanVisible, lanVisible > 0 ? "#fbbf24" : "#4ade80", "LAN-VISIBLE")}
+  ${stat(592, noAuth, noAuth > 0 ? "#f87171" : "#4ade80", "NO-AUTH (LAN)")}
+  <text x="48" y="328" font-family="monospace" font-size="16" fill="#64748b">lanleak v${version} · counts only — no ports, addresses, or app names in this card</text>
+</svg>`;
+}
+
+function execOut(cmd: string): string {
+  try {
+    return execSync(cmd, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch (err) {
+    // lsof/ss can exit non-zero while still printing a usable dump — use it.
+    // With no output at all, fail loudly instead of reporting "0 listeners".
+    const out = (err as { stdout?: unknown } | null)?.stdout;
+    if (typeof out === "string" && out.trim()) return out;
+    throw new Error(
+      `could not list listening ports (${cmd.split(" ")[0]} failed)`,
+    );
+  }
+}
+
+function runListPorts(): string {
+  return process.platform === "darwin"
+    ? execOut("lsof -nP -iTCP -sTCP:LISTEN")
+    : execOut("ss -Htlnpe");
+}
+
+export async function audit(): Promise<Entry[]> {
+  const raw = runListPorts();
+  const listeners = dedupeListeners(parseListeners(raw));
+  const entries = await Promise.all(
+    listeners.map(async (l) => {
+      const { app, probe } = fingerprint(l.command, l.port);
+      const state = probe ? await probeService(l.port, probe) : "skipped";
+      return {
+        app,
+        address: l.address,
+        port: l.port,
+        pid: l.pid,
+        command: l.command,
+        classification: classify(l.address, l.port),
+        probe: state,
+      } as Entry;
+    }),
+  );
+  return sortEntries(entries);
+}
+
+const WATCH_INTERVAL_MS = 5000;
+
+const USAGE = `lanleak — what is your laptop serving to the café Wi-Fi?
+
+Usage:
+  node src/lanleak.ts            run the audit and print a report
+  node src/lanleak.ts --json     run the audit and print JSON
+  node src/lanleak.ts --strict   exit 1 if any LAN-visible service answers with no auth
+  node src/lanleak.ts card       print a counts-only SVG share card
+  node src/lanleak.ts watch      watch for new LAN-visible listeners (Ctrl+C to stop)
+  node src/lanleak.ts --help     print this usage
+  node src/lanleak.ts --version
+
+Everything is local: the audit reads your own listening ports and probes them on loopback.
+`;
+
+export async function main(
+  argv: string[] = process.argv.slice(2),
+): Promise<void> {
+  const known = new Set([
+    "--help",
+    "-h",
+    "--version",
+    "--json",
+    "-j",
+    "--strict",
+    "card",
+    "watch",
+  ]);
+  const args = argv.slice();
+  const help = args.includes("--help") || args.includes("-h");
+  const version = args.includes("--version");
+  const json = args.includes("--json") || args.includes("-j");
+  const strict = args.includes("--strict");
+  const card = args.includes("card");
+  const watch = args.includes("watch");
+  const unknown = args.filter((a) => !known.has(a));
+  if (help) {
+    console.log(USAGE);
+    return;
+  }
+  if (version) {
+    console.log(VERSION);
+    return;
+  }
+  if (unknown.length) {
+    console.error(USAGE);
+    process.exit(2);
+  }
+  try {
+    const entries = await audit();
+    if (watch) {
+      const lanCount = entries.filter(
+        (e) => e.classification === "lan-visible",
+      ).length;
+      console.log(
+        `# lanleak watch — baseline: ${entries.length} listeners, ${lanCount} LAN-visible. ` +
+          `Watching every ${WATCH_INTERVAL_MS / 1000}s for new LAN-visible listeners. Ctrl+C to stop.`,
+      );
+      let prev = entries;
+      const tick = async () => {
+        try {
+          const cur = await audit();
+          for (const e of diffNewExposures(prev, cur)) {
+            console.log(
+              `NEW EXPOSURE: ${e.app} ${e.address}:${e.port} [${e.classification}] probe: ${e.probe} — fix: ${fixFor(e.app, e.address)}`,
+            );
+          }
+          prev = cur;
+        } catch (err) {
+          console.error(
+            `lanleak watch: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      };
+      setInterval(() => {
+        void tick();
+      }, WATCH_INTERVAL_MS);
+      return;
+    }
+    if (card) {
+      console.log(renderCard(entries, VERSION));
+      return;
+    }
+    if (json) console.log(renderJson(entries, VERSION));
+    else console.log(renderText(entries));
+    if (strict && hasExposure(entries)) process.exitCode = 1;
+  } catch (err) {
+    console.error(
+      `lanleak: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    process.exit(1);
+  }
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main();
+}

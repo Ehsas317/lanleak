@@ -1,0 +1,17 @@
+{
+  "name": "lanleak",
+  "version": "0.3.0",
+  "description": "What is your laptop serving to the café Wi-Fi? One command lists every listening port, what serves it, and whether it needs no password.",
+  "type": "module",
+  "bin": {
+    "lanleak": "bin/lanleak.js"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node bin/lanleak.js",
+    "test": "node --test tests/lanleak.test.ts"
+  },
+  "license": "MIT"
+}

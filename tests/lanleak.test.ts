@@ -1,0 +1,549 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  parseListeners,
+  classify,
+  fingerprint,
+  renderText,
+  renderJson,
+  renderCard,
+  probeService,
+  dedupeListeners,
+  sortEntries,
+  hasExposure,
+  diffNewExposures,
+  VERSION,
+} from "../src/lanleak.ts";
+
+const here = fileURLToPath(import.meta.url);
+const repo = join(dirname(here), "..");
+
+function fixtureEntries() {
+  const fixture = readFileSync(
+    join(repo, "tests", "fixtures", "lsof-macos.txt"),
+    "utf8",
+  );
+  return parseListeners(fixture).map((l) => ({
+    app: fingerprint(l.command, l.port).app,
+    address: l.address,
+    port: l.port,
+    pid: l.pid,
+    command: l.command,
+    classification: classify(l.address, l.port),
+    probe: "skipped" as const,
+  }));
+}
+
+describe("parseListeners (lsof/macOS)", () => {
+  it("parses the captured lsof fixture", () => {
+    const fixture = readFileSync(
+      join(repo, "tests", "fixtures", "lsof-macos.txt"),
+      "utf8",
+    );
+    const listeners = parseListeners(fixture);
+    assert.ok(
+      listeners.length >= 1,
+      `expected >= 1 listener, got ${listeners.length}`,
+    );
+    for (const l of listeners) {
+      assert.ok(
+        Number.isInteger(l.port) && l.port >= 1 && l.port <= 65535,
+        `bad port ${l.port}`,
+      );
+      assert.equal(typeof l.address, "string");
+      assert.notEqual(l.address.length, 0);
+    }
+  });
+
+  it("parses a minimal lsof line", () => {
+    const raw =
+      "rapportd   1137 user   11u  IPv4 0x8c3e7ecd8f5f9bae      0t0  TCP *:50863 (LISTEN)\n";
+    const [l] = parseListeners(raw);
+    assert.equal(l.command, "rapportd");
+    assert.equal(l.pid, "1137");
+    assert.equal(l.address, "*");
+    assert.equal(l.port, 50863);
+  });
+
+  it("parses a loopback lsof line", () => {
+    const raw =
+      "nectarlin  1645 user   32u  IPv4 0xc8ec1ad270b2d202      0t0  TCP 127.0.0.1:49478 (LISTEN)\n";
+    const [l] = parseListeners(raw);
+    assert.equal(l.address, "127.0.0.1");
+    assert.equal(l.port, 49478);
+  });
+
+  it("skips header lines and unparseable lines", () => {
+    const raw =
+      "COMMAND     PID  USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\n" +
+      "not-a-line-at-all\n" +
+      "rapportd   1137 user   11u  IPv4 0x8c3e7ecd8f5f9bae      0t0  TCP *:50863 (LISTEN)\n";
+    const listeners = parseListeners(raw);
+    assert.equal(listeners.length, 1);
+    assert.equal(listeners[0].port, 50863);
+  });
+
+  it("skips out-of-range ports", () => {
+    const raw =
+      "rapportd   1137 user   11u  IPv4 0x8c3e7ecd8f5f9bae      0t0  TCP *:99999 (LISTEN)\n";
+    assert.equal(parseListeners(raw).length, 0);
+  });
+});
+
+describe("parseListeners (ss/Linux)", () => {
+  it("parses the ss fixture using the Local column, not the Peer", () => {
+    const raw = readFileSync(
+      join(repo, "tests", "fixtures", "ss-linux.txt"),
+      "utf8",
+    );
+    const listeners = parseListeners(raw);
+    assert.ok(listeners.length >= 6, `expected >= 6, got ${listeners.length}`);
+
+    const ollama = listeners.find((l) => l.port === 11434);
+    assert.ok(ollama);
+    assert.equal(ollama.command, "ollama");
+    assert.equal(ollama.pid, "1234");
+    assert.equal(ollama.address, "127.0.0.1");
+
+    const pg = listeners.find((l) => l.port === 5432);
+    assert.ok(pg);
+    assert.equal(pg.address, "0.0.0.0");
+    assert.equal(classify(pg.address, pg.port), "lan-visible");
+
+    const ssh = listeners.find((l) => l.port === 22);
+    assert.ok(ssh);
+    assert.equal(ssh.address, "::");
+    assert.equal(classify(ssh.address, ssh.port), "lan-visible");
+
+    const v6loop = listeners.find((l) => l.port === 631);
+    assert.ok(v6loop);
+    assert.equal(v6loop.address, "::1");
+    assert.equal(classify(v6loop.address, v6loop.port), "loopback-only");
+
+    const noUsers = listeners.find((l) => l.port === 1234);
+    assert.ok(noUsers);
+    assert.equal(noUsers.command, "ss");
+    assert.equal(noUsers.pid, "");
+  });
+});
+
+describe("classify", () => {
+  it("classifies loopback", () => {
+    assert.equal(classify("127.0.0.1", 11434), "loopback-only");
+    assert.equal(classify("::1", 3000), "loopback-only");
+    assert.equal(classify("[::1]", 3000), "loopback-only");
+    assert.equal(classify("127.0.0.2", 3000), "loopback-only");
+    assert.equal(classify("::ffff:127.0.0.1", 3000), "loopback-only");
+  });
+
+  it("classifies all-interfaces and specific LAN", () => {
+    assert.equal(classify("*", 50863), "lan-visible");
+    assert.equal(classify("0.0.0.0", 11434), "lan-visible");
+    assert.equal(classify("[::]", 3000), "lan-visible");
+    assert.equal(classify("192.168.1.10", 8188), "lan-visible");
+  });
+
+  it("returns unknown for invalid input", () => {
+    assert.equal(classify("127.0.0.1", 0), "unknown");
+    assert.equal(classify("", 3000), "unknown");
+    assert.equal(classify("127.0.0.1", 70000), "unknown");
+  });
+});
+
+describe("fingerprint", () => {
+  it("fingerprints known ports", () => {
+    assert.deepEqual(fingerprint("anything", 11434), {
+      app: "ollama",
+      probe: "/api/tags",
+    });
+    assert.deepEqual(fingerprint("anything", 8188), {
+      app: "comfyui",
+      probe: "/system_stats",
+    });
+  });
+
+  it("fingerprints by command name when the port is unknown", () => {
+    assert.equal(fingerprint("ollama 0.3", 9999).app, "ollama");
+    assert.equal(fingerprint("vite 5.0", 5173).app, "vite");
+    assert.equal(fingerprint("llama-server", 8080).app, "llama.cpp");
+    assert.equal(fingerprint("llama-server", 8080).probe, "/health");
+    assert.equal(fingerprint("LM Studio", 9999).app, "lm studio");
+  });
+
+  it("falls back to the command itself", () => {
+    assert.equal(fingerprint("rapportd", 50863).app, "rapportd");
+  });
+});
+
+describe("dedupeListeners", () => {
+  it("collapses IPv4/IPv6 wildcard duplicates but keeps distinct scopes", () => {
+    const listeners = [
+      { command: "rapportd", pid: "1137", address: "*", port: 50863 },
+      { command: "rapportd", pid: "1137", address: "::", port: 50863 },
+      { command: "rapportd", pid: "1137", address: "127.0.0.1", port: 50863 },
+    ];
+    assert.equal(dedupeListeners(listeners).length, 2);
+  });
+});
+
+describe("sortEntries + hasExposure", () => {
+  const entry = (over: Record<string, unknown>) =>
+    ({
+      app: "x",
+      address: "*",
+      port: 1000,
+      pid: "1",
+      command: "x",
+      classification: "lan-visible",
+      probe: "skipped",
+      ...over,
+    }) as never;
+
+  it("sorts LAN-visible first, then by port", () => {
+    const sorted = sortEntries([
+      entry({ classification: "loopback-only", port: 100 }),
+      entry({ classification: "lan-visible", port: 200 }),
+      entry({ classification: "lan-visible", port: 50 }),
+    ]) as unknown as { port: number; classification: string }[];
+    assert.deepEqual(
+      sorted.map((e) => e.port),
+      [50, 200, 100],
+    );
+    assert.equal(sorted[0].classification, "lan-visible");
+  });
+
+  it("hasExposure requires LAN-visible AND probe ok", () => {
+    assert.equal(
+      hasExposure([entry({ classification: "lan-visible", probe: "ok" })]),
+      true,
+    );
+    assert.equal(
+      hasExposure([entry({ classification: "loopback-only", probe: "ok" })]),
+      false,
+    );
+    assert.equal(
+      hasExposure([
+        entry({ classification: "lan-visible", probe: "protected" }),
+      ]),
+      false,
+    );
+    assert.equal(hasExposure([]), false);
+  });
+});
+
+describe("diffNewExposures (watch)", () => {
+  const entry = (over: Record<string, unknown>) =>
+    ({
+      app: "ollama",
+      address: "*",
+      port: 11434,
+      pid: "1",
+      command: "ollama",
+      classification: "lan-visible",
+      probe: "ok",
+      ...over,
+    }) as never;
+
+  it("flags a brand-new LAN-visible listener", () => {
+    const fresh = diffNewExposures([], [entry({})]) as unknown as {
+      app: string;
+      port: number;
+    }[];
+    assert.equal(fresh.length, 1);
+    assert.equal(fresh[0].app, "ollama");
+    assert.equal(fresh[0].port, 11434);
+  });
+
+  it("ignores listeners already present in the baseline", () => {
+    const baseline = [entry({})];
+    assert.equal(diffNewExposures(baseline, [entry({})]).length, 0);
+  });
+
+  it("ignores new loopback-only listeners", () => {
+    const fresh = diffNewExposures(
+      [],
+      [entry({ classification: "loopback-only", address: "127.0.0.1" })],
+    );
+    assert.equal(fresh.length, 0);
+  });
+});
+
+describe("probeService (loopback integration)", () => {
+  async function withServer(
+    handler: http.RequestListener,
+    fn: (port: number) => Promise<void>,
+  ) {
+    const server = http.createServer(handler);
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const port = (server.address() as AddressInfo).port;
+    try {
+      await fn(port);
+    } finally {
+      (
+        server as unknown as { closeAllConnections?: () => void }
+      ).closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  it("reports ok on a 200 answer with no credentials", async () => {
+    await withServer(
+      (_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("{}");
+      },
+      async (port) => {
+        assert.equal(await probeService(port, "/api/tags"), "ok");
+      },
+    );
+  });
+
+  it("reports protected on a redirect to a login page (never follows)", async () => {
+    await withServer(
+      (_req, res) => {
+        res.writeHead(302, { Location: "/login" });
+        res.end();
+      },
+      async (port) => {
+        assert.equal(await probeService(port, "/api/status"), "protected");
+      },
+    );
+  });
+
+  it("reports protected on 401", async () => {
+    await withServer(
+      (_req, res) => {
+        res.writeHead(401);
+        res.end();
+      },
+      async (port) => {
+        assert.equal(await probeService(port, "/"), "protected");
+      },
+    );
+  });
+
+  it("reports error on 404 (answered, but no data)", async () => {
+    await withServer(
+      (_req, res) => {
+        res.writeHead(404);
+        res.end();
+      },
+      async (port) => {
+        assert.equal(await probeService(port, "/nope"), "error");
+      },
+    );
+  });
+
+  it("reports timeout when the server never answers", async () => {
+    await withServer(
+      () => {
+        // Intentionally never respond.
+      },
+      async (port) => {
+        assert.equal(await probeService(port, "/"), "timeout");
+      },
+    );
+  });
+
+  it("reports refused on a closed port", async () => {
+    const server = http.createServer((_req, res) => res.end("ok"));
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const port = (server.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    assert.equal(await probeService(port, "/"), "refused");
+  });
+});
+
+describe("renderText", () => {
+  it("contains the header and a counts line", () => {
+    const entries = fixtureEntries();
+    const out = renderText(entries);
+    assert.match(out, /# lanleak/);
+    assert.match(out, /\d+ listeners/);
+    for (const e of entries) {
+      assert.ok(
+        out.includes(`${e.address}:${e.port}`),
+        `expected ${e.address}:${e.port} in report`,
+      );
+    }
+  });
+
+  it("prints a fix line only for LAN-visible entries", () => {
+    const entries = [
+      {
+        app: "ollama",
+        address: "*",
+        port: 11434,
+        pid: "1",
+        command: "ollama",
+        classification: "lan-visible" as const,
+        probe: "ok" as const,
+      },
+      {
+        app: "rapportd",
+        address: "127.0.0.1",
+        port: 50863,
+        pid: "2",
+        command: "rapportd",
+        classification: "loopback-only" as const,
+        probe: "skipped" as const,
+      },
+    ];
+    const out = renderText(entries);
+    const fixLines = out.split("\n").filter((l) => l.trim().startsWith("fix:"));
+    assert.equal(fixLines.length, 1);
+    assert.match(fixLines[0], /OLLAMA_HOST=127\.0\.0\.1/);
+  });
+
+  it("prints a loopback fix for databases", () => {
+    const entries = [
+      {
+        app: "postgres",
+        address: "0.0.0.0",
+        port: 5432,
+        pid: "9",
+        command: "postgres",
+        classification: "lan-visible" as const,
+        probe: "skipped" as const,
+      },
+    ];
+    const out = renderText(entries);
+    const fixLines = out.split("\n").filter((l) => l.trim().startsWith("fix:"));
+    assert.equal(fixLines.length, 1);
+    assert.match(fixLines[0], /127\.0\.0\.1/);
+  });
+});
+
+describe("renderJson", () => {
+  it("produces parseable JSON with the same listener count", () => {
+    const entries = fixtureEntries();
+    const parsed = JSON.parse(renderJson(entries, VERSION));
+    assert.equal(parsed.version, VERSION);
+    assert.equal(parsed.listeners.length, entries.length);
+    assert.equal(parsed.counts.total, entries.length);
+    assert.equal(
+      parsed.counts.lanVisible,
+      entries.filter((e) => e.classification === "lan-visible").length,
+    );
+    assert.equal(parsed.counts.noAuth, 0);
+  });
+
+  it("counts only LAN-visible no-auth in counts.noAuth", () => {
+    const entries = [
+      {
+        app: "ollama",
+        address: "*",
+        port: 11434,
+        pid: "1",
+        command: "ollama",
+        classification: "lan-visible" as const,
+        probe: "ok" as const,
+      },
+      {
+        app: "ollama",
+        address: "127.0.0.1",
+        port: 63635,
+        pid: "1",
+        command: "ollama",
+        classification: "loopback-only" as const,
+        probe: "ok" as const,
+      },
+    ];
+    const parsed = JSON.parse(renderJson(entries, VERSION));
+    assert.equal(parsed.counts.lanVisible, 1);
+    assert.equal(parsed.counts.noAuth, 1);
+  });
+});
+
+describe("renderCard", () => {
+  const entry = (over: Record<string, unknown>) =>
+    ({
+      app: "x",
+      address: "*",
+      port: 1000,
+      pid: "1",
+      command: "x",
+      classification: "lan-visible",
+      probe: "skipped",
+      ...over,
+    }) as never;
+
+  it("shows counts only — no addresses, ports, or app names", () => {
+    const entries = [
+      entry({
+        app: "ollama",
+        address: "192.168.1.10",
+        port: 11434,
+        probe: "ok",
+      }),
+      entry({ app: "rapportd", address: "*", port: 50863 }),
+      entry({
+        app: "localthing",
+        address: "127.0.0.1",
+        port: 3000,
+        classification: "loopback-only",
+      }),
+    ];
+    const svg = renderCard(entries, VERSION);
+    assert.match(svg, /<svg/);
+    assert.match(svg, /LISTENERS/);
+    assert.match(svg, /LAN-VISIBLE/);
+    assert.ok(svg.includes(">3<"), "total=3 shown");
+    assert.ok(svg.includes(">2<"), "lan-visible=2 shown");
+    assert.ok(svg.includes(">1<"), "no-auth=1 shown");
+    assert.ok(!svg.includes("192.168"), "no address leaked");
+    assert.ok(!svg.includes("ollama"), "no app name leaked");
+    assert.ok(!svg.includes("11434"), "no port leaked");
+    assert.ok(!svg.includes("50863"), "no port leaked");
+    assert.ok(svg.includes(VERSION), "version shown");
+  });
+
+  it("colors a clean audit green", () => {
+    const svg = renderCard(
+      [entry({ classification: "loopback-only", address: "127.0.0.1" })],
+      VERSION,
+    );
+    assert.ok(svg.includes("#4ade80"), "green present");
+    assert.ok(!svg.includes("#f87171"), "no red when nothing is exposed");
+  });
+});
+
+describe("CLI", () => {
+  it("--help prints Usage and exits 0", () => {
+    const out = execFileSync(
+      process.execPath,
+      [join(repo, "src", "lanleak.ts"), "--help"],
+      { encoding: "utf8" },
+    );
+    assert.match(out, /Usage/);
+  });
+
+  it("--version prints VERSION and exits 0", () => {
+    const out = execFileSync(
+      process.execPath,
+      [join(repo, "src", "lanleak.ts"), "--version"],
+      { encoding: "utf8" },
+    );
+    assert.equal(out.trim(), VERSION);
+  });
+
+  it("card prints a counts-only SVG", () => {
+    const out = execFileSync(
+      process.execPath,
+      [join(repo, "src", "lanleak.ts"), "card"],
+      { encoding: "utf8", timeout: 30000 },
+    );
+    assert.match(out, /<svg/);
+    assert.match(out, /LISTENERS/);
+  });
+});

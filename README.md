@@ -1,0 +1,57 @@
+# lanleak
+
+**What is your laptop serving to the café Wi-Fi?**
+
+Your laptop is serving more than you think. One command shows every port your AI stack opened to the café Wi-Fi, which ones need no password, and the fix.
+
+```
+# lanleak — what your laptop is serving
+  ollama  *:11434  [lan-visible]  probe: ok  pid 1234
+  ...
+  20 listeners | 7 LAN-visible | 1 LAN-visible with no auth
+  fix: OLLAMA_HOST=127.0.0.1 (or: docker run -p 127.0.0.1:11434:11434 ...)
+```
+
+`ss` and `lsof` show raw sockets. They don't tell you which ones matter, which services answer with no password, or how to fix them. lanleak does — for your own machine, locally, in one command.
+
+## Usage
+
+```
+node bin/lanleak.js            # audit (text report)
+node bin/lanleak.js --json     # audit (JSON)
+node bin/lanleak.js --strict   # exit 1 if any LAN-visible service answers with no auth
+node bin/lanleak.js card       # counts-only SVG share card (safe to post)
+node bin/lanleak.js watch      # watch for new LAN-visible listeners (Ctrl+C to stop)
+```
+
+Requires Node ≥ 22.18 (native TypeScript stripping — no build step, no dependencies).
+
+## How it works
+
+1. **Collect** — parses `lsof -nP -iTCP -sTCP:LISTEN` on macOS, `ss -Htlnpe` on Linux. Each row gives the program, PID, bind address, and port.
+2. **Classify** — `127.*` / `::1` / `localhost` → `loopback-only`; `0.0.0.0` / `*` / `::` / any specific LAN address → `lan-visible`.
+3. **Fingerprint** — port table first (Ollama `:11434`, LM Studio `:1234`, ComfyUI `:8188`, Jupyter `:8888`, Docker `:2375`, …), then command-name matching.
+4. **Probe (loopback only)** — for known services, one unauthenticated GET to `127.0.0.1:<port>` (1.2 s timeout, redirects never followed; HTTPS retried once if plain HTTP is refused). `ok` means a 2xx answer with no password; `protected` means a redirect, 401, or 403; anything else is reported as-is (`refused`/`timeout`/`error`), never guessed.
+5. **Fix** — one line per LAN-visible finding (e.g. `OLLAMA_HOST=127.0.0.1`, drop `--host`, bind Docker ports to `127.0.0.1`).
+6. **Card** — `card` renders a counts-only SVG (listeners / LAN-visible / no-auth). No ports, addresses, PIDs, or app names ever appear in the card, so it is safe to share.
+
+## What it does NOT do (honest limits)
+
+- No kernel self-test (the CVE-2026-143532 check is Linux-only and not in this version).
+- No agent hook yet — `watch` covers terminal use; hook integration is a later step.
+- No Windows support yet — parsing is macOS (`lsof`) and Linux (`ss`).
+- Probes are best-effort: timing/connection failures are reported as `refused`/`timeout`/`error`, not as "safe".
+- It never scans other hosts or the internet, never bypasses authentication, and makes no network requests except to your own loopback.
+- No accounts, no telemetry, no uploads.
+
+## Tests
+
+```
+npm test
+```
+
+Fixture-based, deterministic, no live network probes (probe behavior is tested against a local loopback server).
+
+## License
+
+MIT

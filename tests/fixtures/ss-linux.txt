@@ -1,0 +1,6 @@
+LISTEN 0      4096       127.0.0.1:11434      0.0.0.0:*    users:(("ollama",pid=1234,fd=12))
+LISTEN 0      4096         0.0.0.0:5432       0.0.0.0:*    users:(("postgres",pid=999,fd=8))
+LISTEN 0      4096            [::]:22         [::]:*    users:(("sshd",pid=42,fd=3))
+LISTEN 0      4096           [::1]:631        [::]:*    users:(("cupsd",pid=77,fd=9))
+LISTEN 0      4096         127.0.0.1:1234     0.0.0.0:*
+LISTEN 0      4096     192.168.1.10:8188      0.0.0.0:*    users:(("python3",pid=555,fd=4))
