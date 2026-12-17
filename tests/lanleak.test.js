@@ -23,6 +23,7 @@ import {
   renderSarif,
   renderPrometheus,
   probeHostFor,
+  evaluateChecks,
   renderCard,
   probeService,
   dedupeListeners,
@@ -1394,6 +1395,104 @@ describe("renderPrometheus", () => {
     );
     assert.match(out, /lanleak_noauth_exposures/);
   });
+});
+
+describe("service checks", () => {
+  it("evaluateChecks maps ollama probe outcomes to fail/pass/unknown with evidence", () => {
+    const fail = evaluateChecks({
+      app: "ollama",
+      probe: "ok",
+      probeHost: "127.0.0.1",
+      port: 11434,
+    });
+    assert.equal(fail.length, 1);
+    assert.equal(fail[0].id, "ollama-noauth");
+    assert.equal(fail[0].service, "ollama");
+    assert.equal(fail[0].result, "fail");
+    assert.match(fail[0].evidence, /GET \/api\/tags answered 2xx/);
+    assert.match(fail[0].limitations, /Only GET \/api\/tags was probed/);
+    const pass = evaluateChecks({
+      app: "ollama",
+      probe: "protected",
+      probeHost: "192.168.1.5",
+      port: 11434,
+    });
+    assert.equal(pass[0].result, "pass");
+    assert.match(pass[0].evidence, /192\.168\.1\.5:11434/);
+    const unknown = evaluateChecks({
+      app: "ollama",
+      probe: "skipped",
+      probeHost: null,
+      port: 11434,
+    });
+    assert.equal(unknown[0].result, "unknown");
+    assert.deepEqual(
+      evaluateChecks({
+        app: "jupyter",
+        probe: "ok",
+        probeHost: "127.0.0.1",
+        port: 8888,
+      }),
+      [],
+    );
+    assert.deepEqual(
+      evaluateChecks({
+        app: "comfyui",
+        probe: "ok",
+        probeHost: "127.0.0.1",
+        port: 8188,
+      }),
+      [],
+    );
+  });
+
+  it("renderText prints findings; renderJson carries checks only when present", () => {
+    const withCheck = [
+      {
+        app: "ollama",
+        address: "*",
+        port: 11434,
+        pid: "42",
+        command: "ollama",
+        classification: "lan-visible",
+        probe: "ok",
+        checks: evaluateChecks({
+          app: "ollama",
+          probe: "ok",
+          probeHost: "127.0.0.1",
+          port: 11434,
+        }),
+      },
+    ];
+    const text = renderText(withCheck);
+    assert.match(text, /finding: ollama-noauth FAIL/);
+    assert.match(text, /limitations:/);
+    const parsed = JSON.parse(renderJson(withCheck, VERSION));
+    assert.equal(parsed.listeners[0].checks[0].result, "fail");
+    const plain = JSON.parse(renderJson(fixtureEntries(), VERSION));
+    assert.ok(
+      plain.listeners.every((l) => !("checks" in l)),
+      "no checks key when unenriched",
+    );
+  });
+
+  itIfCollector(
+    "CLI audit attaches ollama checks when a probed ollama is present",
+    () => {
+      const out = execFileSync(
+        process.execPath,
+        [join(repo, "src", "lanleak.js"), "--json"],
+        { encoding: "utf8", timeout: 30000 },
+      );
+      const parsed = JSON.parse(out);
+      for (const l of parsed.listeners) {
+        if (l.app === "ollama" && l.probe === "ok") {
+          assert.equal(l.checks?.[0]?.id, "ollama-noauth");
+          assert.equal(l.checks?.[0]?.result, "fail");
+        }
+      }
+    },
+  );
 });
 
 describe("renderCard", () => {

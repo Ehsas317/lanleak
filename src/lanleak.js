@@ -12,7 +12,7 @@ import net from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.16.1";
+export const VERSION = "0.17.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -441,6 +441,15 @@ export function renderText(entries, firewall = "unknown") {
   for (const e of lan) {
     lines.push(`  fix: ${fixFor(e.app, e.address)}`);
   }
+  const findings = entries.flatMap((e) =>
+    (e.checks || []).map((c) => ({ entry: e, check: c })),
+  );
+  for (const f of findings) {
+    lines.push(
+      `  finding: ${f.check.id} ${f.check.result.toUpperCase()} — ${f.check.evidence}`,
+    );
+    lines.push(`    limitations: ${f.check.limitations}`);
+  }
   return lines.join("\n");
 }
 
@@ -456,6 +465,7 @@ export function renderJson(entries, version, firewall = "unknown") {
         pid: e.pid,
         command: e.command,
         ...(e.container ? { container: e.container } : {}),
+        ...(e.checks ? { checks: e.checks } : {}),
         classification: e.classification,
         probe: e.probe,
       })),
@@ -540,6 +550,7 @@ export function renderSarif(entries, version, firewall = "unknown") {
                 classification: e.classification,
                 probe: e.probe,
                 ...(e.container ? { container: e.container } : {}),
+                ...(e.checks ? { checks: e.checks } : {}),
               },
             };
           }),
@@ -847,6 +858,41 @@ function dockerPortMappings() {
   }
 }
 
+export function ollamaSecurityCheck(probe) {
+  const target = probe.probeHost
+    ? `${probe.probeHost}:${probe.port}`
+    : "an unprobeable bind address";
+  const evidence =
+    probe.probe === "ok"
+      ? `GET /api/tags answered 2xx without credentials via loopback probe to ${target}`
+      : probe.probe === "protected"
+        ? `GET /api/tags demanded authentication (redirect/401/403) via loopback probe to ${target}`
+        : `GET /api/tags probe ended ${probe.probe} via loopback probe to ${target}`;
+  return {
+    id: "ollama-noauth",
+    service: "ollama",
+    result:
+      probe.probe === "ok"
+        ? "fail"
+        : probe.probe === "protected"
+          ? "pass"
+          : "unknown",
+    evidence,
+    limitations:
+      "Only GET /api/tags was probed; other endpoints may differ. A pass does not prove every endpoint requires auth, and a fail does not prove remote exploitability.",
+  };
+}
+
+const SERVICE_CHECKS = {
+  ollama: ollamaSecurityCheck,
+};
+
+export function evaluateChecks(input) {
+  const check = SERVICE_CHECKS[input.app];
+  return check ? [check(input)] : [];
+}
+
+
 export async function audit(opts = {}) {
   const raw = runListPorts();
   const listeners = dedupeListeners(parseListeners(raw));
@@ -855,6 +901,7 @@ export async function audit(opts = {}) {
       const { app, probe } = fingerprint(l.command, l.port);
       const probeHost = probe ? probeHostFor(l.address) : null;
       const state = probe && probeHost ? await probeService(l.port, probe, probeHost) : "skipped";
+      const checks = evaluateChecks({ app, probe: state, probeHost, port: l.port });
       return {
         app,
         address: l.address,
@@ -863,6 +910,7 @@ export async function audit(opts = {}) {
         command: l.command,
         classification: classify(l.address, l.port),
         probe: state,
+        ...(checks.length ? { checks } : {}),
       };
     }),
   );

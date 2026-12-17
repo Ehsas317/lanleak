@@ -213,6 +213,8 @@ Examples:
 | llama.cpp      | Use `--host 127.0.0.1`                            |
 | Vite / Next.js | Remove `--host 0.0.0.0` or use `--host 127.0.0.1` |
 
+Ollama listeners also carry a service check (`ollama-noauth`: pass/fail/unknown with evidence and limitations, from the same loopback probe).
+
 These are suggestions, not automatic fixes. lanleak never changes your application configuration.
 
 ## Built for AI coding agents
