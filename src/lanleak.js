@@ -12,7 +12,7 @@ import net from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-export const VERSION = "0.15.2";
+export const VERSION = "0.16.0";
 
 const APP_PORTS = {
   11434: { app: "ollama", probe: "/api/tags" },
@@ -531,6 +531,50 @@ export function renderSarif(entries, version, firewall = "unknown") {
   return JSON.stringify(sarif, null, 2);
 }
 
+function promEscape(value) {
+  return String(value)
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n");
+}
+
+export function renderPrometheus(entries, version, firewall = "unknown") {
+  const byClass = { "loopback-only": 0, "lan-visible": 0, unknown: 0 };
+  for (const e of entries) {
+    if (e.classification in byClass) byClass[e.classification] += 1;
+    else byClass.unknown += 1;
+  }
+  const noAuth = entries.filter(
+    (e) => e.classification === "lan-visible" && e.probe === "ok",
+  ).length;
+  const lines = [
+    `# lanleak ${version} — listening-port audit (see https://github.com/Ehsas317/lanleak)`,
+    "# HELP lanleak_listeners_total Listening TCP ports by classification.",
+    "# TYPE lanleak_listeners_total gauge",
+    `lanleak_listeners_total{classification="loopback-only"} ${byClass["loopback-only"]}`,
+    `lanleak_listeners_total{classification="lan-visible"} ${byClass["lan-visible"]}`,
+    `lanleak_listeners_total{classification="unknown"} ${byClass.unknown}`,
+    "# HELP lanleak_noauth_exposures LAN-visible services answering with no authentication.",
+    "# TYPE lanleak_noauth_exposures gauge",
+    `lanleak_noauth_exposures ${noAuth}`,
+    "# HELP lanleak_firewall_on 1 when the macOS application firewall is on, 0 when off (no series when unknown).",
+    "# TYPE lanleak_firewall_on gauge",
+  ];
+  if (firewall === "on") lines.push("lanleak_firewall_on 1");
+  else if (firewall === "off") lines.push("lanleak_firewall_on 0");
+  lines.push(
+    "# HELP lanleak_listener_info Listening service (1 = present).",
+    "# TYPE lanleak_listener_info gauge",
+  );
+  for (const e of entries) {
+    lines.push(
+      `lanleak_listener_info{app="${promEscape(e.app)}",address="${promEscape(e.address)}",port="${e.port}",classification="${promEscape(e.classification)}",probe="${promEscape(e.probe)}"} 1`,
+    );
+  }
+  return lines.join("\n") + "\n";
+}
+
+
 export function renderCard(entries, version) {
   // Counts only, by construction: no addresses, ports, PIDs, or app names
   // are ever interpolated into the card, so it is safe to share publicly.
@@ -949,6 +993,7 @@ Usage:
   node src/lanleak.js --ignore <file>  hide listeners matching ignore-file patterns
   node src/lanleak.js snapshot [file]  save a JSON snapshot (stdout if no file)
   node src/lanleak.js diff <file>      compare current audit vs a saved snapshot
+  node src/lanleak.js --prometheus     print Prometheus exposition metrics
   node src/lanleak.js --help     print this usage
   node src/lanleak.js --version
 
@@ -1134,6 +1179,7 @@ export async function main(argv = process.argv.slice(2)) {
     "--ignore",
     "snapshot",
     "diff",
+    "--prometheus",
   ]);
   const args = argv.slice();
   const help = args.includes("--help") || args.includes("-h");
@@ -1145,6 +1191,7 @@ export async function main(argv = process.argv.slice(2)) {
   const watch = args.includes("watch");
   const selftest = args.includes("selftest");
   const mcp = args.includes("mcp");
+  const prometheus = args.includes("--prometheus");
   const ignoreEq = args.find((a) => a.startsWith("--ignore="));
   const ignoreIdx = args.indexOf("--ignore");
   const ignorePathFromArgs = ignoreEq
@@ -1327,6 +1374,7 @@ export async function main(argv = process.argv.slice(2)) {
       return;
     }
     if (sarif) console.log(renderSarif(entries, VERSION, firewall));
+    else if (prometheus) console.log(renderPrometheus(entries, VERSION, firewall));
     else if (json) console.log(renderJson(entries, VERSION, firewall));
     else console.log(renderText(entries, firewall));
     if (strict && hasExposure(entries)) process.exitCode = 1;

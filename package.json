@@ -1,6 +1,6 @@
 {
   "name": "lanleak",
-  "version": "0.15.2",
+  "version": "0.16.0",
   "description": "Find LAN-exposed ports, identify local dev/AI services, check for unauthenticated access, and show how to restrict them.",
   "type": "module",
   "bin": {

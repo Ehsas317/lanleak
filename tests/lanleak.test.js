@@ -21,6 +21,7 @@ import {
   renderText,
   renderJson,
   renderSarif,
+  renderPrometheus,
   renderCard,
   probeService,
   dedupeListeners,
@@ -1258,6 +1259,80 @@ describe("docker enrichment", () => {
       "no container key when unenriched",
     );
     assert.match(renderText(withContainer), /container:fake-ollama/);
+  });
+});
+
+describe("renderPrometheus", () => {
+  const entry = (over) => ({
+    app: "x",
+    address: "*",
+    port: 1000,
+    pid: "1",
+    command: "x",
+    classification: "lan-visible",
+    probe: "skipped",
+    ...over,
+  });
+
+  it("emits per-classification totals and the no-auth gauge", () => {
+    const out = renderPrometheus(
+      [
+        entry({ app: "ollama", port: 11434, probe: "ok" }),
+        entry({ app: "jupyter", port: 8888, probe: "protected" }),
+        entry({
+          app: "local",
+          address: "127.0.0.1",
+          port: 3000,
+          classification: "loopback-only",
+          probe: "ok",
+        }),
+      ],
+      VERSION,
+      "on",
+    );
+    assert.match(
+      out,
+      /lanleak_listeners_total\{classification="lan-visible"\} 2/,
+    );
+    assert.match(
+      out,
+      /lanleak_listeners_total\{classification="loopback-only"\} 1/,
+    );
+    assert.match(out, /lanleak_listeners_total\{classification="unknown"\} 0/);
+    assert.match(out, /^lanleak_noauth_exposures 1$/m);
+    assert.match(out, /^lanleak_firewall_on 1$/m);
+    assert.match(
+      out,
+      /lanleak_listener_info\{app="ollama",address="\*",port="11434",classification="lan-visible",probe="ok"\} 1/,
+    );
+  });
+
+  it("omits the firewall series when unknown; escapes label values", () => {
+    const out = renderPrometheus(
+      [
+        entry({
+          app: 'we"ird\\app',
+          classification: "unknown",
+          probe: "error",
+        }),
+      ],
+      VERSION,
+    );
+    assert.ok(!/^lanleak_firewall_on [01]$/m.test(out));
+    assert.match(out, /app="we\\"ird\\\\app"/);
+  });
+
+  it("CLI --prometheus prints exposition metrics", () => {
+    const out = execFileSync(
+      process.execPath,
+      [join(repo, "src", "lanleak.js"), "--prometheus"],
+      { encoding: "utf8", timeout: 30000 },
+    );
+    assert.match(
+      out,
+      /lanleak_listeners_total\{classification="lan-visible"\}/,
+    );
+    assert.match(out, /lanleak_noauth_exposures/);
   });
 });
 

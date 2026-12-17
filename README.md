@@ -30,6 +30,7 @@ node bin/lanleak.js mcp          # MCP stdio server for agents (tools: lanleak_a
 node bin/lanleak.js --ignore <file>  hide listeners matching ignore-file patterns
 node bin/lanleak.js snapshot [file]  save a JSON snapshot (stdout if no file)
 node bin/lanleak.js diff <file>      compare current audit vs a saved snapshot
+node bin/lanleak.js --prometheus     Prometheus exposition metrics (scrape into Grafana/alerting)
 ```
 
 Requires Node ≥ 20 (no build step, no dependencies).
